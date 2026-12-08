@@ -1,7 +1,7 @@
 variable "partitioned_replicas" {
   description = "Replicas of the partitioned consumers; there are 6 partitions."
   type        = map(number)
-  default     = { validator = 2, loader = 2, scorer = 2 }
+  default     = { validator = 1, loader = 1, scorer = 1 }
 
   validation {
     condition = (
@@ -15,10 +15,10 @@ variable "partitioned_replicas" {
 variable "serve_replicas" {
   description = "Bounds of the serve autoscaler."
   type        = object({ min = number, max = number })
-  default     = { min = 2, max = 4 }
+  default     = { min = 1, max = 4 }
 }
 
 variable "webhook_replicas" {
   type    = number
-  default = 2
+  default = 1
 }

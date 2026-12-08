@@ -107,7 +107,7 @@ metadata:
   name: validator
 spec:
   serviceName: validator
-  replicas: 2
+  replicas: 1
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: validator}
@@ -124,7 +124,7 @@ spec:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
-            - {name: LABSENSE_REPLICAS, value: "2"}
+            - {name: LABSENSE_REPLICAS, value: "1"}
           command: [python, -m, ingest, validate]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -145,7 +145,7 @@ metadata:
   name: loader
 spec:
   serviceName: loader
-  replicas: 2
+  replicas: 1
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: loader}
@@ -162,7 +162,7 @@ spec:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
-            - {name: LABSENSE_REPLICAS, value: "2"}
+            - {name: LABSENSE_REPLICAS, value: "1"}
           command: [python, -m, ingest, load]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -232,7 +232,7 @@ metadata:
   name: serve
 spec:
   scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: serve}
-  minReplicas: 2
+  minReplicas: 1
   maxReplicas: 4
   metrics:
     - type: Resource
@@ -240,22 +240,13 @@ spec:
         name: cpu
         target: {type: Utilization, averageUtilization: 70}
 ---
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: serve
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels: {app: serve}
----
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: scorer
 spec:
   serviceName: scorer
-  replicas: 2
+  replicas: 1
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: scorer}
@@ -272,7 +263,7 @@ spec:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
-            - {name: LABSENSE_REPLICAS, value: "2"}
+            - {name: LABSENSE_REPLICAS, value: "1"}
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
           command: [python, -m, scorer]
           ports:
@@ -293,7 +284,7 @@ kind: Deployment
 metadata:
   name: webhook
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels: {app: webhook}
   template:

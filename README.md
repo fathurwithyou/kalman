@@ -94,15 +94,17 @@ curl -s -X POST http://serve.localhost:8080/predict -H 'content-type: applicatio
 
 ## Scaling
 
-`validator`, `loader` and `scorer` split six partitions (`moteid % 6`) across their replicas, so each
-sensor keeps its order; `serve` is autoscaled. Replica counts are Terraform variables:
+Every service starts as one replica, so a demo laptop pays for a single copy of each pod. The
+six-partition sharding stays in place (`moteid % 6`): with one replica it owns all partitions, and
+raising a count spreads them without ever reordering a sensor.
 
 ```bash
 make deploy TF_ARGS="-var 'partitioned_replicas={validator=3,loader=3,scorer=2}'"
 ```
 
-A later `make deploy` without the variable returns to the default, so keep lasting values in
-`infra/app/terraform.tfvars`.
+A later `make deploy` without the variable returns to one replica, so keep lasting values in
+`infra/app/terraform.tfvars`. `serve` is the exception: it is a Deployment behind a CPU-based HPA
+(`minReplicas=1`, `maxReplicas=4`), because requests are stateless.
 
 ## Configuration
 
