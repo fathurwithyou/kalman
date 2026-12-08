@@ -10,7 +10,6 @@ MOTEID, TEMP, HUMIDITY = (
     FIELDS.index(f) for f in ("moteid", "temperature", "humidity")
 )
 
-
 MUTATING = {"offset", "spike", "drift", "noise", "global_drift", "stop", "corrupt"}
 CORRUPTIONS = {
     "missing_field": (HUMIDITY, ""),

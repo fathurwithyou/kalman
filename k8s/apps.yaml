@@ -1,5 +1,3 @@
-# Sizing: measured peaks under C05 + C10 load; memory is limited, CPU only requested.
-# LabSense processes. All run the `labsense` image; config from labsense-config, secrets from labsense-secrets.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,20 +12,16 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: mlflow
-          image: labsense-mlflow  # Dockerfile target mlflow-server: full mlflow + psycopg + boto3, nothing else
+          image: labsense-mlflow
           resources: {requests: {cpu: 50m, memory: 640Mi}, limits: {memory: 1536Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
-            # GenAI job workers we never use; they held about 1.8 GiB of this pod
             - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
-            # MLflow rejects Host headers that are not localhost or a private IP unless listed here
             - {name: MLFLOW_SERVER_ALLOWED_HOSTS, value: "mlflow,mlflow:5000,mlflow.localhost,mlflow.localhost:8080"}
           command: [sh, -c]
           args:
-            # Artifact proxy is on by default: clients up/download over HTTP (mlflow-artifacts:/) and only
-            # this pod holds S3 credentials. One worker: the registry sees a few requests per minute.
             - >-
               exec mlflow server --host 0.0.0.0 --port 5000 --workers 1
               --backend-store-uri "postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST/mlflow"
@@ -56,10 +50,9 @@ spec:
   template:
     metadata:
       labels: {app: prefect}
-    spec:  # the official image runs as root; it is not built by us
+    spec:
       containers:
         - name: prefect
-          # Official server image (includes asyncpg); clients use prefect-client, which must not be newer.
           image: prefecthq/prefect:3.9.6-python3.14
           resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 768Mi}}
           envFrom:
@@ -90,7 +83,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: flows  # labsense.pipeline: serves the `pipeline` deployment: runs it every LABSENSE_FLOW_INTERVAL and on demand
+  name: flows
 spec:
   selector:
     matchLabels: {app: flows}
@@ -111,10 +104,10 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: validator  # each replica owns some of the 6 partitions (labsense/sharding.py)
+  name: validator
 spec:
   serviceName: validator
-  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  replicas: 2
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: validator}
@@ -141,7 +134,7 @@ kind: Service
 metadata:
   name: validator
 spec:
-  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
+  clusterIP: None
   selector: {app: validator}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
@@ -149,10 +142,10 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: loader  # partitioned like the validator
+  name: loader
 spec:
   serviceName: loader
-  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  replicas: 2
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: loader}
@@ -179,7 +172,7 @@ kind: Service
 metadata:
   name: loader
 spec:
-  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
+  clusterIP: None
   selector: {app: loader}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
@@ -187,7 +180,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: serve  # prediction API: stateless, scale with replicas
+  name: serve
 spec:
   selector:
     matchLabels: {app: serve}
@@ -204,13 +197,11 @@ spec:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
-            # MLflow 3.18 gates loading every sklearn format (skops included) behind this flag; set explicitly
-            # because these pods load models, and only from our own registry
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
           command: [uvicorn, "labsense.serving.app:app", --host, 0.0.0.0, --port, "8000"]
           ports:
             - {name: http, containerPort: 8000}
-          readinessProbe:  # 503 until a production model is loaded
+          readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
           livenessProbe:
@@ -228,7 +219,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: serve-pods  # headless, for per-pod scraping
+  name: serve-pods
 spec:
   clusterIP: None
   selector: {app: serve}
@@ -261,10 +252,10 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: scorer  # each replica scores and alerts for its own partitions
+  name: scorer
 spec:
   serviceName: scorer
-  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  replicas: 2
   podManagementPolicy: Parallel
   selector:
     matchLabels: {app: scorer}
@@ -282,7 +273,7 @@ spec:
             - secretRef: {name: labsense-secrets}
           env:
             - {name: LABSENSE_REPLICAS, value: "2"}
-            - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}  # see serve
+            - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
           command: [python, -m, labsense.scorer]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -292,7 +283,7 @@ kind: Service
 metadata:
   name: scorer
 spec:
-  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
+  clusterIP: None
   selector: {app: scorer}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
@@ -335,7 +326,7 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: streamer  # scaled to 1 by `make stream`; each start is a new random session
+  name: streamer
 spec:
   replicas: 0
   strategy: {type: Recreate}

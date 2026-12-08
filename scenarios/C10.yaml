@@ -1,5 +1,3 @@
-# C10: send rate x10 (600x real time) for 2 hours of data time.
-# Pass: consumer lag grows then drains to 0; every sent message is in the raw archive.
 id: C10
 injections:
   - kind: burst

@@ -1,5 +1,3 @@
-# Stateful backbone: NATS JetStream (broker), PostgreSQL (readings, features, MLflow + Prefect metadata),
-# SeaweedFS (S3: raw archive + MLflow artifacts). Single replicas on k3d local-path volumes.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -29,7 +27,7 @@ spec:
             - {name: data, mountPath: /data}
           readinessProbe:
             httpGet: {path: "/healthz?js-enabled-only=true", port: monitor}
-        - name: exporter  # JetStream stream/consumer metrics (lag per consumer) for Prometheus
+        - name: exporter
           image: natsio/prometheus-nats-exporter:0.20.3
           resources: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 64Mi}}
           args: ["-varz", "-jsz=all", "http://localhost:8222"]
@@ -70,8 +68,6 @@ spec:
         - name: postgres
           image: postgres:18.7-alpine
           resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
-          # Drop sessions of vanished pods so their advisory locks (labsense/sharding.py)
-          # are freed in about a minute, not after the hours TCP waits by default.
           args: [postgres, -c, client_connection_check_interval=5s, -c, tcp_keepalives_idle=30,
                  -c, tcp_keepalives_interval=10, -c, tcp_keepalives_count=3]
           env:
@@ -128,7 +124,6 @@ spec:
           resources: {requests: {cpu: 50m, memory: 288Mi}, limits: {memory: 768Mi}}
           envFrom:
             - secretRef: {name: labsense-secrets}
-          # The S3 identity is written from the same Secret every client reads, so the keys live in one place.
           command: [sh, -c]
           args:
             - |

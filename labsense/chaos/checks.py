@@ -60,7 +60,6 @@ def evidence_span(
     start: pd.Timestamp, end: pd.Timestamp
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
     """Event-time range [lo, hi) needed to re-judge every alert `alerts_in` returns."""
-    # One more window back for temp_delta; the alerting window itself is read whole.
     return (
         start - alerting.STREAK - features.WINDOW,
         end + alerting.STREAK + features.WINDOW,
@@ -357,7 +356,6 @@ def failing_task(
     }
     bounds = (until - pd.Timedelta(hours=1), until)
     ((before,),) = conn.execute(COUNT_FEATURES, bounds).fetchall()
-    # run_deployment is sync here; its annotation also allows a coroutine.
     failed = cast(
         FlowRun,
         run_deployment(

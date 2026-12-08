@@ -1,9 +1,7 @@
-# Applies k8s/ (still the only place manifests live) with the scaling knobs on top.
 
 terraform {
   required_version = ">= 1.6"
   required_providers {
-    # Third-party provider: it runs kustomize and tracks every object in state.
     kustomization = {
       source  = "kbst/kustomization"
       version = "0.9.8"
@@ -24,8 +22,6 @@ provider "kustomization" {
 data "kustomization_overlay" "labsense" {
   resources = ["../../k8s"]
 
-  # The image tag never changes, so this annotation is what rolls the pods (and
-  # re-runs the init Job) after a code change.
   patches {
     patch = jsonencode([{
       op    = "add"
@@ -38,7 +34,6 @@ data "kustomization_overlay" "labsense" {
     }
   }
 
-  # A Job template has no metadata block to add to, hence a merge patch.
   patches {
     patch = yamlencode({
       apiVersion = "batch/v1"
@@ -54,7 +49,6 @@ data "kustomization_overlay" "labsense" {
     }
   }
 
-  # Replica count and LABSENSE_REPLICAS must agree: they decide partition ownership.
   dynamic "patches" {
     for_each = var.partitioned_replicas
     content {
@@ -96,8 +90,6 @@ data "kustomization_overlay" "labsense" {
   }
 }
 
-# Three phases, as the provider documents: namespaces and CRDs, then everything
-# else, then admission webhooks.
 resource "kustomization_resource" "first" {
   for_each = data.kustomization_overlay.labsense.ids_prio[0]
   manifest = data.kustomization_overlay.labsense.manifests[each.value]

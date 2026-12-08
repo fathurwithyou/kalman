@@ -21,7 +21,6 @@ DLQ_REASONS = Counter(
 
 
 async def validate() -> None:
-    # A reconnect can lose deliveries in flight; exit instead, the restart rewinds.
     nc = await nats.connect(settings.nats_url, allow_reconnect=False)
     js = nc.jetstream()
     raw_fs, raw_path = fs.FileSystem.from_uri(settings.raw_uri)

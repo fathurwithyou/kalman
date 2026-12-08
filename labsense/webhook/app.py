@@ -8,7 +8,6 @@ from psycopg.types.json import Jsonb
 app = FastAPI(title="LabSense alert receiver")
 
 
-# Stored in Postgres, so every replica answers with the same list.
 @app.post("/{kind}")
 def receive(kind: Literal["alert", "notify"], payload: dict) -> dict:
     """/alert takes the scorer's fault alerts, /notify the pipeline's failures."""

@@ -97,7 +97,6 @@ async def run(
     source: str, seed: int | None, speedup: float, replay: str | None
 ) -> None:
     db = await psycopg.AsyncConnection.connect(autocommit=True)
-    # One stream at a time: an extra replica waits here as a standby.
     await db.execute(sharding.LOCK, ("streamer", 0))
     start_line = None
     if replay:
@@ -140,8 +139,6 @@ async def run(
     held: list[tuple[datetime, int, str, str]] = []
     now = previous = start_ts or datetime.min
     due = last_check = time.monotonic()
-    # PID 1 in the container ignores SIGTERM without a handler, and the SIGKILL that
-    # follows loses the last `sent` count and truth log rows.
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
 

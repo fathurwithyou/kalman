@@ -1,10 +1,8 @@
--- Runs once on an empty Postgres volume (docker-entrypoint-initdb.d). POSTGRES_DB=labsense.
 CREATE DATABASE mlflow;
 CREATE DATABASE prefect;
 
 \connect labsense
 
--- Contract-valid readings. PK = idempotent ingest: re-sent messages (C08) and redeliveries are no-ops.
 CREATE TABLE readings (
     moteid      smallint    NOT NULL,
     event_ts    timestamp   NOT NULL,
@@ -28,7 +26,6 @@ CREATE TABLE dlq (
     received_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Feature names live only in labsense/features.py; stored as one jsonb document per window.
 CREATE TABLE features (
     moteid       smallint    NOT NULL,
     window_start timestamp   NOT NULL,
@@ -67,7 +64,6 @@ CREATE TABLE drift_reports (
     drifted     boolean     NOT NULL
 );
 
--- Streamer test harness: sessions are replayable, truth_log lists every message the streamer altered.
 CREATE TABLE sessions (
     session_id     text PRIMARY KEY,
     seed           integer     NOT NULL,
@@ -92,7 +88,6 @@ CREATE TABLE truth_log (
 );
 CREATE INDEX ON truth_log (session_id, kind);
 
--- What the webhook received (alerts and flow failure notices).
 CREATE TABLE received (
     id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind        text        NOT NULL,
@@ -100,7 +95,6 @@ CREATE TABLE received (
     received_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Watermarks of the scheduled flow (data time).
 CREATE TABLE pipeline_state (
     key   text PRIMARY KEY,
     value timestamp NOT NULL

@@ -75,7 +75,7 @@ def test_implausible_neighbour_is_not_a_reference():
 def test_warmer_room_keeps_the_same_neighbour_references():
     xy = LOCS[["x", "y"]]
     broken = ((xy - xy.loc[12]) ** 2).sum(axis=1).sort_values().index[1:4]
-    r = room(offsets=dict.fromkeys(broken, 37.0))  # 57 C, crosses 60 C when warmed
+    r = room(offsets=dict.fromkeys(broken, 37.0))
     cool = features.build(r, LOCS)
     warm = features.build(r.assign(temperature=r["temperature"] + 5.0), LOCS)
     pd.testing.assert_series_equal(cool["temp_diff_nb"], warm["temp_diff_nb"])

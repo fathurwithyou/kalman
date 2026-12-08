@@ -48,12 +48,10 @@ def queue(
             "SELECT moteid, max(window_start) FROM alerts GROUP BY moteid"
         ).fetchall()
     )
-    # Reach back so a streak that closes early in the range is complete.
     cur = conn.execute(SCORES_IN, (start - alerting.STREAK, end))
     stored = pd.DataFrame(
         cur.fetchall(), columns=["moteid", "window_start", "is_fault"]
     )
-    # `scored` holds only this replica's motes; other shards queue their own.
     ends = [
         end
         for end in alerting.streak_ends(stored)
@@ -87,7 +85,6 @@ def queue(
 
 def deliver(conn: psycopg.Connection) -> None:
     """Send every undelivered alert; failures stay in the outbox for the next poll."""
-    # Row locks until commit: another replica skips what this one is sending.
     with conn.transaction():
         for moteid, window, payload in conn.execute(
             """SELECT moteid, window_start, payload FROM alerts

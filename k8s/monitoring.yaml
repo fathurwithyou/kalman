@@ -1,5 +1,3 @@
-# Prometheus scrapes ingest, serve and the NATS exporter; Grafana is provisioned with Prometheus + Postgres
-# datasources and the LabSense dashboard (files in k8s/monitoring/).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,7 +23,6 @@ spec:
             httpGet: {path: /-/ready, port: http}
           volumeMounts:
             - {name: config, mountPath: /etc/prometheus}
-            # ponytail: metrics are lost on pod restart; move to a volumeClaimTemplate if history must survive
             - {name: data, mountPath: /prometheus}
       volumes:
         - name: config
@@ -57,7 +54,7 @@ spec:
         - name: grafana
           image: grafana/grafana:13.3.2
           resources: {requests: {cpu: 25m, memory: 448Mi}, limits: {memory: 768Mi}}
-          envFrom:  # PGUSER / PGPASSWORD are interpolated into the Postgres datasource
+          envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:

@@ -125,7 +125,6 @@ def parse_line(line: str) -> tuple[dict | None, str | None]:
         parsed = datetime.fromisoformat(f"{raw['date']} {raw['time']}")
     except ValueError:
         return None, "R3:invalid_timestamp"
-    # An offset would make the comparison with PERIOD raise TypeError.
     if parsed.tzinfo:
         return None, "R3:invalid_timestamp"
     event_ts = parsed.replace(tzinfo=None)

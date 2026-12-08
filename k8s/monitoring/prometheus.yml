@@ -1,5 +1,5 @@
 global:
-  scrape_interval: 5s  # the stream runs 60x real time: 5 s of wall time is 5 minutes of data
+  scrape_interval: 5s
 scrape_configs:
   - job_name: ingest
     dns_sd_configs:

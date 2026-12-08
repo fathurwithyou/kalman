@@ -1,5 +1,3 @@
-# C04: every reading of every sensor gets Gaussian noise (sigma 0.5 C) for 2 hours.
-# Pass: the noise causes no fault alert.
 id: C04
 injections:
   - kind: noise

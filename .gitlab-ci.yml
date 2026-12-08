@@ -28,7 +28,7 @@ test:
   extends: .uv
   stage: check
   script:
-    - uv sync --locked  # fails if uv.lock is out of date with pyproject.toml
+    - uv sync --locked
     - uv run pytest
 
 image:

@@ -47,7 +47,6 @@ def process(
     partitions: list[int],
 ) -> None:
     """Score and store this replica's motes for [start, end); queue their alerts."""
-    # Computed over every mote (neighbours), then narrowed to the owned ones.
     f = features.compute(conn, start, end)
     f = f[(f["moteid"] % sharding.PARTITIONS).isin(partitions)]
     if f.empty:

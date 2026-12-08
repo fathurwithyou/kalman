@@ -64,14 +64,10 @@ async def consume(
     sub = await js.pull_subscribe(
         subject, durable=durable, stream=stream, config=config
     )
-    # A previous owner may have died holding a batch. AckAll on anything newer would
-    # ack that batch unseen, so rewind to the ack floor first (server 2.14+, no
-    # nats-py method): https://github.com/nats-io/nats-architecture-and-design ADR-60
     reply = await nc.request(f"$JS.API.CONSUMER.RESET.{stream}.{durable}", b"")
     if error := json.loads(reply.data).get("error"):
         raise RuntimeError(f"reset of {durable} failed: {error}")
     while True:
-        # Losing this connection loses the lock, so it must stop the process.
         await lock.execute("SELECT 1")
         msgs, deadline = [], time.monotonic() + settings.ingest_linger.total_seconds()
         while (
@@ -84,7 +80,6 @@ async def consume(
                 break
         if msgs:
             await handle(msgs)
-            # Ack after storing: a crash redelivers the batch, never drops it (ADR-03).
             await msgs[-1].ack()
             MESSAGES.labels(name).inc(len(msgs))
         info = await sub.consumer_info()

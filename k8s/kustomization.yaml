@@ -11,10 +11,9 @@ resources:
   - monitoring.yaml
 images:
   - name: labsense
-    newTag: local  # built by `make image` and imported into k3d
+    newTag: local
   - name: labsense-mlflow
     newTag: local
-# Generated names carry a content hash, so a config change rolls the pods that use it.
 configMapGenerator:
   - name: labsense-config
     envs: [config.env]

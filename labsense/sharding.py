@@ -1,13 +1,9 @@
 from labsense.config import settings
 
-# Fixed: changing it moves motes between partitions and breaks per-sensor order.
 PARTITIONS = 6
 
-# Session-level, so Postgres releases it when the owner's connection dies.
 LOCK = "SELECT pg_advisory_lock(hashtext(%s), %s)"
 
-# Newest event time that every active partition has reached. A partition silent for
-# `idle_partition` of data time no longer holds the others back.
 WATERMARK = f"""
     SELECT min(newest) FROM (
         SELECT max(event_ts) AS newest FROM readings

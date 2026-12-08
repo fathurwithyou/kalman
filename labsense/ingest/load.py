@@ -25,7 +25,6 @@ INSERT_DLQ = """
 
 
 async def load() -> None:
-    # A reconnect can lose deliveries in flight; exit instead, the restart rewinds.
     nc = await nats.connect(settings.nats_url, allow_reconnect=False)
     db = await psycopg.AsyncConnection.connect(autocommit=True)
 
@@ -33,7 +32,6 @@ async def load() -> None:
         async with db.cursor() as cur:
             await cur.executemany(sql, [json.loads(m.data) for m in msgs])
 
-    # Lock and writes share one session: a lost lock also means no more writes.
     partitions = sharding.owned(socket.gethostname())
     for p in partitions:
         await db.execute(sharding.LOCK, ("loader", p))
@@ -45,5 +43,4 @@ async def load() -> None:
         await db.execute(sharding.LOCK, ("dlq-loader", 0))
         dlq = partial(store, sql=INSERT_DLQ)
         jobs.append(consume(nc, db, "DLQ", "dlq-loader", dlq))
-    # An extra replica owns nothing and must stay up instead of crash-looping.
     await asyncio.gather(*jobs, *([] if jobs else [asyncio.Event().wait()]))

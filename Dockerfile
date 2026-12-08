@@ -1,8 +1,3 @@
-# Two images from one lockfile:
-#   app (default target): every LabSense process (streamer, ingest, pipeline, training, scorer, serving, webhook),
-#                         with client-only mlflow-skinny and prefect-client. The Prefect server runs from the
-#                         official prefecthq/prefect image.
-#   mlflow-server:        the MLflow tracking server only (dependency group `mlflow-server` in pyproject.toml).
 FROM python:3.14.10-slim AS uv
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0

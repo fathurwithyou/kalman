@@ -1,6 +1,3 @@
-# Applied first: the k3d cluster and the images inside it. infra/app needs both.
-# ponytail: k3d has no official provider, so it runs through local-exec and Terraform
-# cannot see a cluster deleted behind its back (`terraform apply -replace=...` then).
 
 terraform {
   required_version = ">= 1.6"
@@ -23,7 +20,6 @@ variable "http_port" {
 
 locals {
   root = "${path.module}/../.."
-  # Everything the two images are built from (see .dockerignore).
   sources = sort(setunion(
     ["Dockerfile", "pyproject.toml", "uv.lock", "data/mote_locs.txt"],
     fileset(local.root, "labsense/**/*.py"),

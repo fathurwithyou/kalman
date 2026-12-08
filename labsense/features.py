@@ -11,7 +11,6 @@ from labsense.contract import PLAUSIBLE_TEMPERATURE
 
 WINDOW = timedelta(minutes=5)
 K_NEIGHBOURS = 5
-# Healthy motes stayed within 12.6 C of the room median in 99.99 % of windows.
 MAX_NEIGHBOUR_SPREAD = 15.0
 FEATURES = [
     "temp_mean",
@@ -76,7 +75,6 @@ def build(readings: pd.DataFrame, locs: pd.DataFrame) -> pd.DataFrame:
     room = (
         f["temp_mean"].where(plausible).groupby(f["window_start"]).transform("median")
     )
-    # Relative to the room, so a warmer room (C05) keeps the same references.
     reference = plausible & (f["temp_mean"] - room).abs().le(MAX_NEIGHBOUR_SPREAD)
     f["temp_diff_nb"] = f["temp_mean"] - _neighbour_median(
         f, "temp_mean", reference, locs
