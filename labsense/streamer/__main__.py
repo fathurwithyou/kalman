@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 
-from labsense.config import settings
+from common.config import settings
 from labsense.streamer.replay import run
 
 parser = argparse.ArgumentParser()

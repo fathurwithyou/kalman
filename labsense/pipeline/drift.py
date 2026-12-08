@@ -8,8 +8,8 @@ from mlflow import MlflowClient
 from prefect import task
 from scipy.stats import ks_2samp
 
-from labsense import features, registry
-from labsense.config import settings
+from common import features, registry
+from common.config import settings
 
 
 @task(retries=2, retry_delay_seconds=5)

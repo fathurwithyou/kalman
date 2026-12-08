@@ -2,7 +2,7 @@ from typing import cast
 
 import pandas as pd
 
-from labsense import alerting, features
+from common import alerting, features
 from labsense.chaos.checks import evidence_span, vanished
 
 T0 = cast(pd.Timestamp, pd.Timestamp("2004-03-23 00:00"))

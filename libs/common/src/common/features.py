@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import psycopg
 
-from labsense.config import settings
-from labsense.contract import PLAUSIBLE_TEMPERATURE
+from common.config import settings
+from common.contract import PLAUSIBLE_TEMPERATURE
 
 WINDOW = timedelta(minutes=5)
 K_NEIGHBOURS = 5

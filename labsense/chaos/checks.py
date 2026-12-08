@@ -14,9 +14,9 @@ from prefect.client.schemas.objects import FlowRun
 from prefect.deployments import run_deployment
 from pyarrow import fs
 
-from labsense import alerting, features, registry
-from labsense.config import settings
-from labsense.contract import parse_line
+from common import alerting, features, registry
+from common.config import settings
+from common.contract import parse_line
 
 DEPLOYMENT = "pipeline/pipeline"
 ALERTS_IN = """SELECT moteid, window_start FROM alerts

@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from labsense.contract import apply_quality, parse_line
+from common.contract import apply_quality, parse_line
 
 VALID = "2004-03-17 00:00:11.203233 51724 40 23.5556 32.4751 128.8 2.48502"
 

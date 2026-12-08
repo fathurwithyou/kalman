@@ -3,6 +3,7 @@
 !pyproject.toml
 !uv.lock
 !labsense/
+!libs/
 !data/mote_locs.txt
 !data/splits/
 !scenarios/

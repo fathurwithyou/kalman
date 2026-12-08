@@ -7,8 +7,8 @@ from typing import LiteralString
 import nats
 import psycopg
 
-from labsense import sharding
-from labsense.config import settings
+from common import sharding
+from common.config import settings
 from labsense.ingest.streams import consume
 
 INSERT_READING = """

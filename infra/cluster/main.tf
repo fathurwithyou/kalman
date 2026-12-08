@@ -23,6 +23,7 @@ locals {
   sources = sort(setunion(
     ["Dockerfile", "pyproject.toml", "uv.lock", "data/mote_locs.txt"],
     fileset(local.root, "labsense/**/*.py"),
+    fileset(local.root, "libs/**/*.{py,toml}"),
     fileset(local.root, "scenarios/*.yaml"),
     fileset(local.root, "data/splits/*"),
   ))

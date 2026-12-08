@@ -6,9 +6,9 @@ import pandas as pd
 import psycopg
 from prefect import flow, task
 
-from labsense import features, sharding
-from labsense.config import settings
-from labsense.contract import apply_quality
+from common import features, sharding
+from common.config import settings
+from common.contract import apply_quality
 from labsense.pipeline.drift import check_drift
 from labsense.training.train import retrain
 

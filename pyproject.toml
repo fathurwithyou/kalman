@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "DataOps-MLOps loop for Intel Berkeley Lab sensor fault detection"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "common[registry]",
     "fastapi",
     "httpx",
     "mlflow-skinny",
@@ -30,8 +31,15 @@ mlflow-server = ["mlflow", "psycopg[binary]", "boto3"]
 [tool.uv]
 package = false
 
+[tool.uv.workspace]
+members = ["libs/*", "services/*"]
+
+[tool.uv.sources]
+common = { workspace = true }
+
 [tool.ruff]
 line-length = 88
+src = [".", "libs/*/src", "services/*/src"]
 target-version = "py314"
 
 [tool.ruff.lint]
@@ -41,7 +49,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["labsense", "scripts", "tests"]
+include = ["labsense", "libs", "services", "scripts", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

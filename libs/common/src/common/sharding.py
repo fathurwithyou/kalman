@@ -1,4 +1,4 @@
-from labsense.config import settings
+from common.config import settings
 
 PARTITIONS = 6
 

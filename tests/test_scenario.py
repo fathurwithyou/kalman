@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from labsense.contract import parse_line
+from common.contract import parse_line
 from labsense.streamer.replay import event_meta
 from labsense.streamer.scenario import CORRUPTIONS, Injection, Scenario
 

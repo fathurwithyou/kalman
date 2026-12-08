@@ -1,8 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from labsense import features
-from labsense.config import settings
+from common import features
+from common.config import settings
 
 NATURAL_FAULT_TEMP = 60.0
 MIN_FAULT_DELTA = 2.0

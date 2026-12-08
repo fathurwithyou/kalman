@@ -1,7 +1,7 @@
 import pytest
 
-from labsense import sharding
-from labsense.config import settings
+from common import sharding
+from common.config import settings
 
 
 @pytest.mark.parametrize("replicas", range(1, sharding.PARTITIONS + 1))

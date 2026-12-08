@@ -13,7 +13,7 @@ from nats.js.api import (
 )
 from prometheus_client import Counter, Gauge
 
-from labsense.config import settings
+from common.config import settings
 
 STREAMS = {"RAW": "sensors.raw.>", "CLEAN": "sensors.clean.>", "DLQ": "dlq.>"}
 MESSAGES = Counter("labsense_ingest_messages_total", "Messages acked", ["consumer"])

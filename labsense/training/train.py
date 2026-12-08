@@ -19,9 +19,9 @@ from sklearn.metrics import (
     recall_score,
 )
 
-from labsense import features, registry
-from labsense.config import settings
-from labsense.contract import apply_quality, parse_line
+from common import features, registry
+from common.config import settings
+from common.contract import apply_quality, parse_line
 from labsense.training.labels import labelled_windows
 
 EXPERIMENT = "labsense"

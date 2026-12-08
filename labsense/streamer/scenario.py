@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, PrivateAttr
 
-from labsense.contract import FIELDS
+from common.contract import FIELDS
 
 MOTEID, TEMP, HUMIDITY = (
     FIELDS.index(f) for f in ("moteid", "temperature", "humidity")

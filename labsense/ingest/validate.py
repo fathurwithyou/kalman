@@ -10,9 +10,9 @@ import pyarrow.dataset as ds
 from prometheus_client import Counter
 from pyarrow import fs
 
-from labsense import sharding
-from labsense.config import settings
-from labsense.contract import parse_line
+from common import sharding
+from common.config import settings
+from common.contract import parse_line
 from labsense.ingest.streams import consume
 
 DLQ_REASONS = Counter(

@@ -1,4 +1,4 @@
-from labsense.config import settings
+from common.config import settings
 from labsense.pipeline.flow import pipeline
 
 pipeline.serve(

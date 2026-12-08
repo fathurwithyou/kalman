@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from labsense import features
+from common import features
 
 LOCS = features.load_mote_locs()
 

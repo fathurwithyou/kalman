@@ -16,8 +16,8 @@ import psycopg
 import yaml
 from pydantic import ValidationError
 
-from labsense import sharding
-from labsense.config import settings
+from common import sharding
+from common.config import settings
 from labsense.streamer.scenario import MOTEID, MUTATING, Scenario
 
 

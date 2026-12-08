@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pandas as pd
 
-from labsense import alerting, features
-from labsense.config import settings
+from common import alerting, features
+from common.config import settings
 from labsense.scorer.alerts import outside_cooldown
 
 T0 = datetime(2004, 3, 21, 10)

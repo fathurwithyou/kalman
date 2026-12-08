@@ -8,8 +8,8 @@ from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel
 
-from labsense.config import settings
-from labsense.registry import ProductionModel, follow_production
+from common.config import settings
+from common.registry import ProductionModel, follow_production
 
 LATENCY = Histogram(
     "labsense_predict_seconds", "Model inference latency per /predict request"

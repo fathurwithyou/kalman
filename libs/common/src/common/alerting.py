@@ -2,8 +2,8 @@ from datetime import datetime
 
 import pandas as pd
 
-from labsense import features
-from labsense.config import settings
+from common import features
+from common.config import settings
 
 STREAK = features.WINDOW * settings.alert_consecutive
 

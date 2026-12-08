@@ -7,9 +7,9 @@ import pandas as pd
 import psycopg
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
-from labsense import features, sharding
-from labsense.config import settings
-from labsense.registry import ProductionModel, follow_production
+from common import features, sharding
+from common.config import settings
+from common.registry import ProductionModel, follow_production
 from labsense.scorer import alerts
 
 UPSERT_PREDICTION = """

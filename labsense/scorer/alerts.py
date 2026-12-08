@@ -6,9 +6,9 @@ import pandas as pd
 import psycopg
 from prometheus_client import Counter
 
-from labsense import alerting, features
-from labsense.config import settings
-from labsense.registry import ProductionModel
+from common import alerting, features
+from common.config import settings
+from common.registry import ProductionModel
 
 SCORES_IN = """
     SELECT moteid, window_start, is_fault FROM predictions

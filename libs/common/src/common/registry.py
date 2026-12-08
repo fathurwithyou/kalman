@@ -8,8 +8,8 @@ from mlflow.entities import Run
 from mlflow.exceptions import MlflowException
 from sklearn.ensemble import HistGradientBoostingClassifier
 
-from labsense import features
-from labsense.config import settings
+from common import features
+from common.config import settings
 
 FEATURE_STATS = "feature_stats.json"
 REFERENCE = "reference.json"
