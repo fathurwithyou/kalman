@@ -53,7 +53,7 @@ clear:
 	$(K) exec deployment/streamer -- rm -f /tmp/scenario.yaml
 
 check:
-	$(K) exec deployment/flows -- python -m labsense.chaos $(SESSION) $(CASES)
+	$(K) exec deployment/chaos -- python -m chaos $(SESSION) $(CASES)
 
 c11:
 	$(MAKE) check SESSION=- CASES=C11

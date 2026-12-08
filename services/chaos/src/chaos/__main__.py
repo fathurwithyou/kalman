@@ -3,7 +3,7 @@ import argparse
 import pandas as pd
 import psycopg
 
-from labsense.chaos.checks import CHECKS
+from chaos.checks import CHECKS
 
 parser = argparse.ArgumentParser()
 parser.add_argument("session")

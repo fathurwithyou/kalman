@@ -377,3 +377,25 @@ spec:
       http:
         paths:
           - {path: /, pathType: Prefix, backend: {service: {name: prometheus, port: {name: http}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos
+spec:
+  selector:
+    matchLabels: {app: chaos}
+  template:
+    metadata:
+      labels: {app: chaos}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: chaos
+          image: labsense-chaos
+          resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 4Gi}}
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          # idle until `make check` execs into it
+          command: [sleep, infinity]

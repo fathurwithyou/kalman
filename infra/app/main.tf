@@ -30,7 +30,7 @@ data "kustomization_overlay" "labsense" {
     }])
     target {
       kind = "Deployment|StatefulSet"
-      name = "mlflow|flows|validator|loader|serve|scorer|webhook|streamer"
+      name = "mlflow|flows|validator|loader|serve|scorer|webhook|streamer|chaos"
     }
   }
 

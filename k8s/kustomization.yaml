@@ -26,6 +26,8 @@ images:
     newTag: local
   - name: labsense-pipeline
     newTag: local
+  - name: labsense-chaos
+    newTag: local
   - name: labsense-mlflow
     newTag: local
 configMapGenerator:
