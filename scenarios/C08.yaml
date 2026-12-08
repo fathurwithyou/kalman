@@ -1,0 +1,7 @@
+# C08: the last 2000 sent messages are sent again (new message ids, so only the database can dedupe them).
+# Pass: no duplicate reaches readings; reading and feature counts do not change.
+id: C08
+injections:
+  - kind: duplicate
+    magnitude: 2000
+    duration: PT1M

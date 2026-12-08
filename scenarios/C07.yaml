@@ -1,0 +1,8 @@
+# C07: 5% of messages corrupted (missing field, non-numeric, bad moteid, bad timestamp) for 1 hour.
+# Pass: every corrupted message is in the DLQ with its reason; the pipeline keeps running.
+id: C07
+injections:
+  - kind: corrupt
+    probability: 0.05
+    duration: PT1H
+    seed: 7

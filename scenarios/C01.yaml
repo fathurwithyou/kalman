@@ -1,0 +1,10 @@
+# C01 (mandatory injection): sensor 29 reads 4 C too high for 2 hours of data time.
+# Mote 29 reports densely all through the stream split and never reads above 60 C (motes 12 and 20 are sparse or
+# absent there, so a case on them would test packet loss instead of the model).
+# Pass: alert on mote 29 within 3 windows after the start, no alert on another mote that was healthy before.
+id: C01
+injections:
+  - kind: offset
+    target: [29]
+    magnitude: 4.0
+    duration: PT2H

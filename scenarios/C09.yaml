@@ -1,0 +1,9 @@
+# C09: 20% of messages arrive up to 8 data-minutes late (out of order) for 1 hour.
+# Pass: late readings stored; stored features equal features recomputed from the complete data.
+id: C09
+injections:
+  - kind: late
+    magnitude: 8
+    probability: 0.2
+    duration: PT1H
+    seed: 9

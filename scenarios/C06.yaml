@@ -1,0 +1,7 @@
+# C06: motes 21 and 22 go silent for 3 hours.
+# Pass: no alerts on their neighbours (their neighbour features skip the silent motes).
+id: C06
+injections:
+  - kind: stop
+    target: [21, 22]
+    duration: PT3H

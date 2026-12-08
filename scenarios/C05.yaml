@@ -1,0 +1,8 @@
+# C05 (mandatory injection): the whole room is 5 C warmer for a day of data time (24 minutes at 60x).
+# Pass: drift flagged, retrain + gate run, zero fault alerts.
+id: C05
+injections:
+  - kind: offset
+    target: all
+    magnitude: 5.0
+    duration: P1D

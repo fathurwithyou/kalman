@@ -1,0 +1,10 @@
+# C02: sensor 48 spikes +8 C on 30% of its readings for 1 hour.
+# Pass: alerts only where spikes repeat across consecutive windows; precision reported.
+id: C02
+injections:
+  - kind: spike
+    target: [48]
+    magnitude: 8.0
+    probability: 0.3
+    duration: PT1H
+    seed: 2
