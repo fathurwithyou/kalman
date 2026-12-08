@@ -23,6 +23,20 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
+# editors: Pyrefly does not follow uv workspace members on its own
+[tool.pyrefly]
+search-path = [
+    "libs/common/src",
+    "services/chaos/src",
+    "services/ingest/src",
+    "services/pipeline/src",
+    "services/scorer/src",
+    "services/serving/src",
+    "services/streamer/src",
+    "services/training/src",
+    "services/webhook/src",
+]
+
 [tool.ty.environment]
 python-version = "3.14"
 
