@@ -26,10 +26,10 @@ spec:
           securityContext: {runAsNonRoot: true}
       containers:
         - name: train
-          image: labsense
+          image: labsense-training
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
-          command: [python, -m, labsense.training]
+          command: [python, -m, training]
           securityContext: {runAsNonRoot: true}
           resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}

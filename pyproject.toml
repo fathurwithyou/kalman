@@ -21,6 +21,7 @@ dependencies = [
     "scikit-learn",
     "scipy",
     "skops",
+    "training",
     "uvicorn",
 ]
 
@@ -36,6 +37,7 @@ members = ["libs/*", "services/*"]
 
 [tool.uv.sources]
 common = { workspace = true }
+training = { workspace = true }
 
 [tool.ruff]
 line-length = 88

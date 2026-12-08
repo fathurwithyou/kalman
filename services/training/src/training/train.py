@@ -22,7 +22,7 @@ from sklearn.metrics import (
 from common import features, registry
 from common.config import settings
 from common.contract import apply_quality, parse_line
-from labsense.training.labels import labelled_windows
+from training.labels import labelled_windows
 
 EXPERIMENT = "labsense"
 PARAMS = {

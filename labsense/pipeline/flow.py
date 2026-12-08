@@ -10,7 +10,7 @@ from common import features, sharding
 from common.config import settings
 from common.contract import apply_quality
 from labsense.pipeline.drift import check_drift
-from labsense.training.train import retrain
+from training.train import retrain
 
 QC_LOOKBACK = timedelta(hours=1)
 ALL_STATUSES = ("pending", "pass", "quarantine", "drop")
