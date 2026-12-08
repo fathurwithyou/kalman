@@ -1,0 +1,25 @@
+# Dataset is not shipped (only the mote coordinates needed at runtime)
+data/raw/
+data/splits/
+data/connectivity.txt
+dataset.zip
+
+# Documentation and agent files stay local: only the README ships
+docs/
+reports/
+research_notes/
+/*.md
+!/README.md
+.zed/
+Tugas Besar X-Ops LabSense.pdf
+
+# Secrets (k8s/secrets.env.example is the template)
+.env
+k8s/secrets.env
+
+# Python / tooling
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.uv-cache/
