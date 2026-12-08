@@ -1,0 +1,163 @@
+# Stateful backbone: NATS JetStream (broker), PostgreSQL (readings, features, MLflow + Prefect metadata),
+# SeaweedFS (S3: raw archive + MLflow artifacts). Single replicas on k3d local-path volumes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: labsense
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nats
+spec:
+  serviceName: nats
+  selector:
+    matchLabels: {app: nats}
+  template:
+    metadata:
+      labels: {app: nats}
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.15.3-alpine
+          args: ["-js", "-sd", "/data", "-m", "8222"]
+          ports:
+            - {name: client, containerPort: 4222}
+            - {name: monitor, containerPort: 8222}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          readinessProbe:
+            httpGet: {path: "/healthz?js-enabled-only=true", port: monitor}
+        - name: exporter  # JetStream stream/consumer metrics (lag per consumer) for Prometheus
+          image: natsio/prometheus-nats-exporter:0.20.3
+          args: ["-varz", "-jsz=all", "http://localhost:8222"]
+          ports:
+            - {name: metrics, containerPort: 7777}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 3Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+spec:
+  selector: {app: nats}
+  ports:
+    - {name: client, port: 4222, targetPort: client}
+    - {name: monitor, port: 8222, targetPort: monitor}
+    - {name: metrics, port: 7777, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18.7-alpine
+          env:
+            - {name: POSTGRES_DB, value: labsense}
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef: {name: labsense-config, key: PGUSER}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: labsense-secrets, key: PGPASSWORD}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d}
+          readinessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d labsense']
+      volumes:
+        - name: init
+          configMap: {name: postgres-init}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 5Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app: postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: seaweedfs
+spec:
+  serviceName: seaweedfs
+  selector:
+    matchLabels: {app: seaweedfs}
+  template:
+    metadata:
+      labels: {app: seaweedfs}
+    spec:
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.57
+          envFrom:
+            - secretRef: {name: labsense-secrets}
+          # The S3 identity is written from the same Secret every client reads, so the keys live in one place.
+          command: [sh, -c]
+          args:
+            - |
+              cat > /tmp/s3.json <<EOF
+              {"identities": [{"name": "labsense",
+                "credentials": [{"accessKey": "$AWS_ACCESS_KEY_ID", "secretKey": "$AWS_SECRET_ACCESS_KEY"}],
+                "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+              EOF
+              exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json \
+                -master.volumeSizeLimitMB=512 -volume.max=0
+          ports:
+            - {name: s3, containerPort: 8333}
+            - {name: master, containerPort: 9333}
+            - {name: master-grpc, containerPort: 19333}
+            - {name: filer, containerPort: 8888}
+            - {name: filer-grpc, containerPort: 18888}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          readinessProbe:
+            tcpSocket: {port: s3}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 5Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: seaweedfs
+spec:
+  selector: {app: seaweedfs}
+  ports:
+    - {name: s3, port: 8333, targetPort: s3}
+    - {name: master, port: 9333, targetPort: master}
+    - {name: master-grpc, port: 19333, targetPort: master-grpc}
+    - {name: filer, port: 8888, targetPort: filer}
+    - {name: filer-grpc, port: 18888, targetPort: filer-grpc}

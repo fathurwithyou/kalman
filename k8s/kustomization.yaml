@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: labsense
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: labsense
+resources:
+  - infra.yaml
+  - apps.yaml
+  - jobs.yaml
+  - monitoring.yaml
+images:
+  - name: labsense
+    newTag: local  # built by `make image` and imported into k3d
+  - name: labsense-mlflow
+    newTag: local
+# Generated names carry a content hash, so a config change rolls the pods that use it.
+configMapGenerator:
+  - name: labsense-config
+    envs: [config.env]
+  - name: postgres-init
+    files: [schema.sql]
+  - name: prometheus-config
+    files: [monitoring/prometheus.yml]
+  - name: grafana-provisioning
+    files: [monitoring/datasources.yaml, monitoring/dashboards.yaml]
+  - name: grafana-dashboards
+    files: [monitoring/labsense.json]
+secretGenerator:
+  - name: labsense-secrets
+    envs: [secrets.env]

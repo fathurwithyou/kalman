@@ -1,0 +1,39 @@
+# One-shot bootstrap, run in order by init containers: S3 buckets -> JetStream streams -> first model.
+# Each step retries (restartPolicy OnFailure) until its dependency is up. Jobs are immutable, so
+# `make deploy` deletes this Job before applying; every step is idempotent and the gate guards re-training.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: init
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: buckets
+          image: chrislusf/seaweedfs:4.57
+          command: [sh, -c]
+          args:
+            - |
+              out=$(printf 's3.bucket.create -name raw\ns3.bucket.create -name mlflow\ns3.bucket.list\n' \
+                | weed shell -master=seaweedfs:9333)
+              echo "$out"
+              echo "$out" | grep -qw raw && echo "$out" | grep -qw mlflow
+        - name: streams
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.ingest, setup]
+          securityContext: {runAsNonRoot: true}
+      containers:
+        - name: train
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.training]
+          securityContext: {runAsNonRoot: true}
+          resources:
+            requests: {memory: 1Gi}

@@ -1,0 +1,18 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Postgres
+    uid: postgres
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: $PGUSER
+    jsonData:
+      database: labsense
+      sslmode: disable
+      postgresVersion: 1700
+    secureJsonData:
+      password: $PGPASSWORD

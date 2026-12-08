@@ -1,0 +1,329 @@
+# LabSense processes. All run the `labsense` image; config from labsense-config, secrets from labsense-secrets.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+spec:
+  selector:
+    matchLabels: {app: mlflow}
+  template:
+    metadata:
+      labels: {app: mlflow}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: mlflow
+          image: labsense-mlflow  # Dockerfile target mlflow-server: full mlflow + psycopg + boto3, nothing else
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          env:
+            # MLflow rejects Host headers that are not localhost or a private IP unless listed here
+            - {name: MLFLOW_SERVER_ALLOWED_HOSTS, value: "mlflow,mlflow:5000,mlflow.localhost,mlflow.localhost:8080"}
+          command: [sh, -c]
+          args:
+            # Artifact proxy is on by default: clients up/download over HTTP (mlflow-artifacts:/) and only
+            # this pod holds S3 credentials. One worker: the registry sees a few requests per minute.
+            - >-
+              exec mlflow server --host 0.0.0.0 --port 5000 --workers 1
+              --backend-store-uri "postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST/mlflow"
+              --artifacts-destination s3://mlflow
+          ports:
+            - {name: http, containerPort: 5000}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+spec:
+  selector: {app: mlflow}
+  ports:
+    - {name: http, port: 5000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prefect
+spec:
+  selector:
+    matchLabels: {app: prefect}
+  template:
+    metadata:
+      labels: {app: prefect}
+    spec:  # the official image runs as root; it is not built by us
+      containers:
+        - name: prefect
+          # Official server image (includes asyncpg); clients use prefect-client, which must not be newer.
+          image: prefecthq/prefect:3.9.6-python3.14
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          env:
+            - {name: PREFECT_UI_API_URL, value: "http://prefect.localhost:8080/api"}
+            - {name: PREFECT_SERVER_ANALYTICS_ENABLED, value: "false"}
+          command: [sh, -c]
+          args:
+            - >-
+              PREFECT_API_DATABASE_CONNECTION_URL="postgresql+asyncpg://$PGUSER:$PGPASSWORD@$PGHOST/prefect"
+              exec prefect server start --host 0.0.0.0 --port 4200
+          ports:
+            - {name: http, containerPort: 4200}
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prefect
+spec:
+  selector: {app: prefect}
+  ports:
+    - {name: http, port: 4200, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flows  # labsense.pipeline: serves the `pipeline` deployment: runs it every LABSENSE_FLOW_INTERVAL and on demand
+spec:
+  selector:
+    matchLabels: {app: flows}
+  template:
+    metadata:
+      labels: {app: flows}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: flows
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.pipeline]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: validator
+spec:
+  replicas: 1  # one worker per consumer keeps per-sensor order
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: validator}
+  template:
+    metadata:
+      labels: {app: validator}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: validator
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.ingest, validate]
+          ports:
+            - {name: metrics, containerPort: 9100}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: validator
+spec:
+  selector: {app: validator}
+  ports:
+    - {name: metrics, port: 9100, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loader
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: loader}
+  template:
+    metadata:
+      labels: {app: loader}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: loader
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.ingest, load]
+          ports:
+            - {name: metrics, containerPort: 9100}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loader
+spec:
+  selector: {app: loader}
+  ports:
+    - {name: metrics, port: 9100, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: serve  # prediction API: stateless, scale with replicas
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: serve}
+  template:
+    metadata:
+      labels: {app: serve}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: serve
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          env:
+            # MLflow 3.18 gates loading every sklearn format (skops included) behind this flag; set explicitly
+            # because these pods load models, and only from our own registry
+            - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
+          command: [uvicorn, "labsense.serving.app:app", --host, 0.0.0.0, --port, "8000"]
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:  # 503 until a production model is loaded
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: serve
+spec:
+  selector: {app: serve}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scorer
+spec:
+  replicas: 1  # the only writer of predictions and alerts (ADR-10)
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: scorer}
+  template:
+    metadata:
+      labels: {app: scorer}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: scorer
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          env:
+            - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}  # see serve
+          command: [python, -m, labsense.scorer]
+          ports:
+            - {name: metrics, containerPort: 9100}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scorer
+spec:
+  selector: {app: scorer}
+  ports:
+    - {name: metrics, port: 9100, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook
+spec:
+  selector:
+    matchLabels: {app: webhook}
+  template:
+    metadata:
+      labels: {app: webhook}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: webhook
+          image: labsense
+          command: [uvicorn, "labsense.webhook.app:app", --host, 0.0.0.0, --port, "8001"]
+          ports:
+            - {name: http, containerPort: 8001}
+          readinessProbe:
+            httpGet: {path: /received, port: http}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook
+spec:
+  selector: {app: webhook}
+  ports:
+    - {name: http, port: 8001, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: streamer  # scaled to 1 by `make stream`; each start is a new random session
+spec:
+  replicas: 0
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: streamer}
+  template:
+    metadata:
+      labels: {app: streamer}
+    spec:
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: streamer
+          image: labsense
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
+          command: [python, -m, labsense.streamer]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: labsense
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: mlflow.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: mlflow, port: {name: http}}}}
+    - host: prefect.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: prefect, port: {name: http}}}}
+    - host: serve.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: serve, port: {name: http}}}}
+    - host: webhook.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: webhook, port: {name: http}}}}
+    - host: grafana.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: grafana, port: {name: http}}}}
+    - host: prometheus.localhost
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: prometheus, port: {name: http}}}}
