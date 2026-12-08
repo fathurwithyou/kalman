@@ -3,11 +3,18 @@
 Detects faulty sensors in the Intel Berkeley Research Lab dataset (54 motes, 28 Feb – 23 Mar 2004)
 by replaying it as a live stream through a local MLOps loop:
 
-    streamer → NATS JetStream → ingest (contract + quality gate) → Parquet + PostgreSQL
-             → Prefect flow → MLflow registry → scorer → webhook alerts
+```mermaid
+flowchart LR
+    A[streamer<br/>60× replay] --> B[NATS JetStream] --> C[ingest<br/>contract + gate]
+    C --> D[(Parquet<br/>S3)]
+    C --> E[(PostgreSQL<br/>readings, features)]
+    E --> F[pipeline<br/>Prefect]
+    F -->|drift, gated retrain| G[MLflow<br/>registry]
+    G --> H[scorer] --> I[webhook<br/>alerts]
+    G --> J[serving<br/>FastAPI]
+```
 
-Drift detection (PSI + KS) feeds the result back into a gated retrain. The services are open source;
-Terraform itself is BSL-licensed.
+Drift is detected with PSI + KS. The services are open source; Terraform itself is BSL-licensed.
 
 ## Requirements
 
