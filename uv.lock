@@ -12,6 +12,7 @@ members = [
     "common",
     "ingest",
     "labsense",
+    "pipeline",
     "scorer",
     "serving",
     "streamer",
@@ -1593,6 +1594,35 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/bb/af/c30dd9ef6a3dce84ecb1b2393cac629047a32e66279056c6cb46c3ffd65c/pillow-13.0.0-cp314-cp314t-win32.whl", hash = "sha256:06903aac074d00c988e77a1fc435286dc498506d4ca8d6f69df9babddf4ecc15", size = 6517204, upload-time = "2026-10-16T22:17:03.722Z" },
     { url = "https://files.pythonhosted.org/packages/85/d5/ef3a8ae7609c8ab26570abf18194882534b480d245a9148b895a2262c004/pillow-13.0.0-cp314-cp314t-win_amd64.whl", hash = "sha256:9a635068d9793c7f0d929f39f18b58f1bd86c236e8e7b64167b86af9232ebca0", size = 7286695, upload-time = "2026-10-16T22:17:05.543Z" },
     { url = "https://files.pythonhosted.org/packages/84/3c/0861db0c69a03689ebe3e7599d35668a414deb5aaafd8255215e4e62e3d3/pillow-13.0.0-cp314-cp314t-win_arm64.whl", hash = "sha256:0d1a9cf7bc6917538b20f8d06b9ab2147e542f68849e96fc58eb66bdf6acc692", size = 2698098, upload-time = "2026-10-16T22:17:07.674Z" },
+]
+
+[[package]]
+name = "pipeline"
+version = "0.1.0"
+source = { editable = "services/pipeline" }
+dependencies = [
+    { name = "common", extra = ["registry"] },
+    { name = "httpx" },
+    { name = "mlflow-skinny" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "prefect-client" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "scipy" },
+    { name = "training" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "common", extras = ["registry"], editable = "libs/common" },
+    { name = "httpx" },
+    { name = "mlflow-skinny" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "prefect-client", specifier = ">=3.9.6,<3.10" },
+    { name = "psycopg", extras = ["binary"] },
+    { name = "scipy" },
+    { name = "training", editable = "services/training" },
 ]
 
 [[package]]

@@ -24,6 +24,8 @@ images:
     newTag: local
   - name: labsense-training
     newTag: local
+  - name: labsense-pipeline
+    newTag: local
   - name: labsense-mlflow
     newTag: local
 configMapGenerator:

@@ -9,7 +9,7 @@ from prefect import flow, task
 from common import features, sharding
 from common.config import settings
 from common.contract import apply_quality
-from labsense.pipeline.drift import check_drift
+from pipeline.drift import check_drift
 from training.train import retrain
 
 QC_LOOKBACK = timedelta(hours=1)

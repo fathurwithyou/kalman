@@ -1,5 +1,5 @@
 from common.config import settings
-from labsense.pipeline.flow import pipeline
+from pipeline.flow import pipeline
 
 pipeline.serve(
     name="pipeline",

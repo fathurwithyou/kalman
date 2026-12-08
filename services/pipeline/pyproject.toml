@@ -1,0 +1,23 @@
+[project]
+name = "pipeline"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "common[registry]",
+    "httpx",
+    "mlflow-skinny",
+    "numpy",
+    "pandas",
+    "prefect-client>=3.9.6,<3.10",
+    "psycopg[binary]",
+    "scipy",
+    "training",
+]
+
+[tool.uv.sources]
+common = { workspace = true }
+training = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"

@@ -94,12 +94,12 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: flows
-          image: labsense
+          image: labsense-pipeline
           resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 4Gi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
-          command: [python, -m, labsense.pipeline]
+          command: [python, -m, pipeline]
 ---
 apiVersion: apps/v1
 kind: StatefulSet
