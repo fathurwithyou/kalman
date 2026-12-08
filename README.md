@@ -5,16 +5,19 @@ by replaying it as a live stream through a local MLOps loop:
 
 ```mermaid
 flowchart LR
-    A[streamer<br/>60× replay] --> B[NATS JetStream] --> C[ingest<br/>contract + gate]
-    C --> D[(Parquet<br/>S3)]
-    C --> E[(PostgreSQL<br/>readings, features)]
-    E --> F[pipeline<br/>Prefect]
-    F -->|drift, gated retrain| G[MLflow<br/>registry]
+    A[streamer<br/>60× replay] --> B[NATS] --> C[ingest<br/>contract + gate]
+    C --> D[(Parquet)]
+    C --> E[(PostgreSQL)]
+    E --> F[pipeline<br/>PSI + KS drift]
+    F -->|retrain| T[training<br/>canary gate] --> G[MLflow alias]
     G --> H[scorer] --> I[webhook<br/>alerts]
-    G --> J[serving<br/>FastAPI]
+    G --> J[serving]
+    H -->|predictions| E
 ```
 
-Drift is detected with PSI + KS. The services are open source; Terraform itself is BSL-licensed.
+The loop closes through PostgreSQL: ingest keeps adding features, the flow tests them for drift and
+retrains when they moved, and the promoted `production` alias reaches both the scorer and the serving
+API. The services are open source; Terraform itself is BSL-licensed.
 
 ## Requirements
 
