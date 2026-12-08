@@ -1110,27 +1110,6 @@ wheels = [
 name = "labsense"
 version = "0.1.0"
 source = { virtual = "." }
-dependencies = [
-    { name = "common", extra = ["registry"] },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "mlflow-skinny" },
-    { name = "nats-py" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "prefect-client" },
-    { name = "prometheus-client" },
-    { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyyaml" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-    { name = "skops" },
-    { name = "training" },
-    { name = "uvicorn" },
-]
 
 [package.dev-dependencies]
 dev = [
@@ -1145,27 +1124,6 @@ mlflow-server = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "common", extras = ["registry"], editable = "libs/common" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "mlflow-skinny" },
-    { name = "nats-py" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "prefect-client", specifier = ">=3.9.6,<3.10" },
-    { name = "prometheus-client" },
-    { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pyyaml" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-    { name = "skops" },
-    { name = "training", editable = "services/training" },
-    { name = "uvicorn" },
-]
 
 [package.metadata.requires-dev]
 dev = [

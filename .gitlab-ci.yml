@@ -31,18 +31,30 @@ test:
     - uv sync --locked --all-packages
     - uv run pytest
 
-image:
+.docker:
   stage: build
   image: docker:29.10.1
   services: ["docker:29.10.1-dind"]
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
-    - docker build -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA" .
-    - docker build --target mlflow-server -t "$CI_REGISTRY_IMAGE/mlflow:$CI_COMMIT_SHORT_SHA" .
+    - docker build -f "$DOCKERFILE" -t "$CI_REGISTRY_IMAGE/$NAME:$CI_COMMIT_SHORT_SHA" .
     - |
       if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
         echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-        docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
-        docker push "$CI_REGISTRY_IMAGE/mlflow:$CI_COMMIT_SHORT_SHA"
+        docker push "$CI_REGISTRY_IMAGE/$NAME:$CI_COMMIT_SHORT_SHA"
       fi
+
+image:
+  extends: .docker
+  parallel:
+    matrix:
+      - NAME: [streamer, ingest, webhook, scorer, serving, training, pipeline, chaos]
+  variables:
+    DOCKERFILE: services/$NAME/Dockerfile
+
+image-mlflow:
+  extends: .docker
+  variables:
+    NAME: mlflow
+    DOCKERFILE: Dockerfile

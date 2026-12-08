@@ -22,9 +22,7 @@ locals {
   root = "${path.module}/../.."
   sources = sort(setunion(
     ["Dockerfile", "pyproject.toml", "uv.lock", "data/mote_locs.txt"],
-    fileset(local.root, "labsense/**/*.py"),
     fileset(local.root, "{libs,services}/**/{*.py,pyproject.toml,Dockerfile}"),
-    fileset(local.root, "scenarios/*.yaml"),
     fileset(local.root, "data/splits/*"),
   ))
   source_hash = sha1(join("", [for f in local.sources : filesha1("${local.root}/${f}")]))
@@ -51,9 +49,8 @@ resource "terraform_data" "images" {
     working_dir = local.root
     command     = <<-EOT
       set -e
-      docker build -t labsense:local .
       docker build --target mlflow-server -t labsense-mlflow:local .
-      images="labsense:local labsense-mlflow:local"
+      images="labsense-mlflow:local"
       for f in services/*/Dockerfile; do
         name=$(basename "$(dirname "$f")")
         docker build -f "$f" -t "labsense-$name:local" .

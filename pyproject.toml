@@ -3,27 +3,7 @@ name = "labsense"
 version = "0.1.0"
 description = "DataOps-MLOps loop for Intel Berkeley Lab sensor fault detection"
 requires-python = ">=3.14,<3.15"
-dependencies = [
-    "common[registry]",
-    "fastapi",
-    "httpx",
-    "mlflow-skinny",
-    "nats-py",
-    "numpy",
-    "pandas",
-    "prefect-client>=3.9.6,<3.10",
-    "prometheus-client",
-    "psycopg[binary]",
-    "pyarrow",
-    "pydantic",
-    "pydantic-settings",
-    "pyyaml",
-    "scikit-learn",
-    "scipy",
-    "skops",
-    "training",
-    "uvicorn",
-]
+dependencies = []
 
 [dependency-groups]
 dev = ["pytest", "ruff", "ty>=1.3,<1.4"]
@@ -34,10 +14,6 @@ package = false
 
 [tool.uv.workspace]
 members = ["libs/*", "services/*"]
-
-[tool.uv.sources]
-common = { workspace = true }
-training = { workspace = true }
 
 [tool.ruff]
 line-length = 88
@@ -51,7 +27,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 python-version = "3.14"
 
 [tool.ty.src]
-include = ["labsense", "libs", "services", "scripts", "tests"]
+include = ["libs", "services", "scripts", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

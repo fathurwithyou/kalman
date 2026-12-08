@@ -2,10 +2,8 @@
 *
 !pyproject.toml
 !uv.lock
-!labsense/
 !libs/
 !services/
 !data/mote_locs.txt
 !data/splits/
-!scenarios/
 **/__pycache__
