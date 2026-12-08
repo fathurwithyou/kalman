@@ -72,6 +72,43 @@ If `pyproject.toml` changes, refresh the lock file first with `make lock`; it ru
 | Serving (`/predict`, `/healthz`, `/metrics`) | http://serve.localhost:8080/docs |
 | Webhook (alerts and notifications) | http://webhook.localhost:8080/received |
 
+## Usage
+
+Start the loop, inject one fault, and read the verdict:
+
+```bash
+make up                     # cluster, images, secrets, manifests, first model
+make stream                 # start the replay and print the session_id and seed
+make session                # the session_id, seed and start point of recent sessions
+make inject CASE=C01        # +4 °C on mote 29, applied without a restart
+make check SESSION=<id>     # pass/fail table for the baseline and every recorded scenario
+make clear                  # disarm the scenario
+make down                   # delete the cluster and every volume
+```
+
+While a session runs, the alerts arrive at the webhook and the dashboards update:
+
+```bash
+curl -s "http://webhook.localhost:8080/received?kind=alert"   # fault alerts
+curl -s "http://webhook.localhost:8080/received?kind=notify"  # pipeline failures
+```
+
+The serving API takes a batch of windows and returns the fault score of each. All six feature fields
+must be present; pass `null` for one whose value is unknown, since the gradient-boosting model handles
+missing values natively.
+
+```bash
+curl -s http://serve.localhost:8080/healthz
+
+curl -s -X POST http://serve.localhost:8080/predict \
+  -H 'content-type: application/json' \
+  -d '[{"moteid": 29, "window_start": "2004-03-18T10:00:00Z",
+        "values": {"temp_std": 0.4, "temp_range": 1.1, "temp_delta": 4.2,
+                   "temp_diff_nb": 4.0, "hum_diff_nb": 0.5, "volt_mean": 2.6}}]'
+# -> [{"moteid": 29, "window_start": "...", "fault_score": 0.93,
+#      "is_fault": true, "model_version": "3"}]
+```
+
 ## Streaming and fault injection
 
 ```bash
