@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from labsense.ingest.streams import consume
+from ingest.streams import consume
 
 
 class Stop(Exception):

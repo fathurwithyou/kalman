@@ -118,14 +118,14 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: validator
-          image: labsense
+          image: labsense-ingest
           resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 320Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
             - {name: LABSENSE_REPLICAS, value: "2"}
-          command: [python, -m, labsense.ingest, validate]
+          command: [python, -m, ingest, validate]
           ports:
             - {name: metrics, containerPort: 9100}
 ---
@@ -156,14 +156,14 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: loader
-          image: labsense
+          image: labsense-ingest
           resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 384Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
             - {name: LABSENSE_REPLICAS, value: "2"}
-          command: [python, -m, labsense.ingest, load]
+          command: [python, -m, ingest, load]
           ports:
             - {name: metrics, containerPort: 9100}
 ---

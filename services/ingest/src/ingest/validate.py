@@ -13,7 +13,7 @@ from pyarrow import fs
 from common import sharding
 from common.config import settings
 from common.contract import parse_line
-from labsense.ingest.streams import consume
+from ingest.streams import consume
 
 DLQ_REASONS = Counter(
     "labsense_dlq_messages_total", "Messages sent to the DLQ", ["reason"]

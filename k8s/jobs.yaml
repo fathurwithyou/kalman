@@ -18,11 +18,11 @@ spec:
               echo "$out"
               echo "$out" | grep -qw raw && echo "$out" | grep -qw mlflow
         - name: streams
-          image: labsense
+          image: labsense-ingest
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
-          command: [python, -m, labsense.ingest, setup]
+          command: [python, -m, ingest, setup]
           securityContext: {runAsNonRoot: true}
       containers:
         - name: train

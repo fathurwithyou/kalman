@@ -9,7 +9,7 @@ import psycopg
 
 from common import sharding
 from common.config import settings
-from labsense.ingest.streams import consume
+from ingest.streams import consume
 
 INSERT_READING = """
     INSERT INTO readings

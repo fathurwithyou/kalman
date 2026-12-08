@@ -3,9 +3,9 @@ import asyncio
 
 from prometheus_client import start_http_server
 
-from labsense.ingest.load import load
-from labsense.ingest.streams import setup
-from labsense.ingest.validate import validate
+from ingest.load import load
+from ingest.streams import setup
+from ingest.validate import validate
 
 METRICS_PORT = 9100
 
