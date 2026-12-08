@@ -266,7 +266,7 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: scorer
-          image: labsense
+          image: labsense-scorer
           resources: {requests: {cpu: 100m, memory: 320Mi}, limits: {memory: 640Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
@@ -274,7 +274,7 @@ spec:
           env:
             - {name: LABSENSE_REPLICAS, value: "2"}
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
-          command: [python, -m, labsense.scorer]
+          command: [python, -m, scorer]
           ports:
             - {name: metrics, containerPort: 9100}
 ---

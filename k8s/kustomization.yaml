@@ -18,6 +18,8 @@ images:
     newTag: local
   - name: labsense-webhook
     newTag: local
+  - name: labsense-scorer
+    newTag: local
   - name: labsense-mlflow
     newTag: local
 configMapGenerator:

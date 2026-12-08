@@ -10,7 +10,7 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from common import features, sharding
 from common.config import settings
 from common.registry import ProductionModel, follow_production
-from labsense.scorer import alerts
+from scorer import alerts
 
 UPSERT_PREDICTION = """
     INSERT INTO predictions
