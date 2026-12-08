@@ -5,8 +5,8 @@ import pytest
 import yaml
 
 from common.contract import parse_line
-from labsense.streamer.replay import event_meta
-from labsense.streamer.scenario import CORRUPTIONS, Injection, Scenario
+from streamer.replay import event_meta
+from streamer.scenario import CORRUPTIONS, Injection, Scenario
 
 LINE = "2004-03-17 00:00:11.203233 51724 12 23.5556 32.4751 128.8 2.48502"
 _ts, MOTE = event_meta(LINE)

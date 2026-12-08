@@ -23,7 +23,7 @@ locals {
   sources = sort(setunion(
     ["Dockerfile", "pyproject.toml", "uv.lock", "data/mote_locs.txt"],
     fileset(local.root, "labsense/**/*.py"),
-    fileset(local.root, "libs/**/*.{py,toml}"),
+    fileset(local.root, "{libs,services}/**/{*.py,pyproject.toml,Dockerfile}"),
     fileset(local.root, "scenarios/*.yaml"),
     fileset(local.root, "data/splits/*"),
   ))
@@ -53,7 +53,13 @@ resource "terraform_data" "images" {
       set -e
       docker build -t labsense:local .
       docker build --target mlflow-server -t labsense-mlflow:local .
-      k3d image import labsense:local labsense-mlflow:local -c ${var.cluster}
+      images="labsense:local labsense-mlflow:local"
+      for f in services/*/Dockerfile; do
+        name=$(basename "$(dirname "$f")")
+        docker build -f "$f" -t "labsense-$name:local" .
+        images="$images labsense-$name:local"
+      done
+      k3d image import $images -c ${var.cluster}
     EOT
   }
 }

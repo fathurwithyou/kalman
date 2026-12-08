@@ -6,7 +6,8 @@ WORKDIR /app
 FROM uv AS app-deps
 COPY pyproject.toml uv.lock ./
 COPY libs libs
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-editable
+COPY services services
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable
 
 FROM uv AS mlflow-deps
 RUN --mount=type=cache,target=/root/.cache/uv \

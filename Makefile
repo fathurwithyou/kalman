@@ -62,10 +62,10 @@ lock:
 	$(UVRUN) uv lock
 
 test:
-	$(UVRUN) sh -c 'uv sync --locked && uv run pytest'
+	$(UVRUN) sh -c 'uv sync --locked --all-packages && uv run pytest'
 
 lint:
-	$(UVRUN) sh -c 'uv sync --locked && uv run ruff format --check . && uv run ruff check . && uv run ty check'
+	$(UVRUN) sh -c 'uv sync --locked --all-packages && uv run ruff format --check . && uv run ruff check . && uv run ty check'
 
 down:
 	terraform -chdir=infra/cluster destroy -input=false -auto-approve

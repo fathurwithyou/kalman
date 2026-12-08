@@ -12,6 +12,8 @@ resources:
 images:
   - name: labsense
     newTag: local
+  - name: labsense-streamer
+    newTag: local
   - name: labsense-mlflow
     newTag: local
 configMapGenerator:

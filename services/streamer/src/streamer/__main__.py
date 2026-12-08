@@ -2,7 +2,7 @@ import argparse
 import asyncio
 
 from common.config import settings
-from labsense.streamer.replay import run
+from streamer.replay import run
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source", default="stream", help="data split to replay")

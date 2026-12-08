@@ -4,6 +4,7 @@
 !uv.lock
 !labsense/
 !libs/
+!services/
 !data/mote_locs.txt
 !data/splits/
 !scenarios/

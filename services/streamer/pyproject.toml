@@ -1,0 +1,18 @@
+[project]
+name = "streamer"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "common",
+    "nats-py",
+    "psycopg[binary]",
+    "pydantic",
+    "pyyaml",
+]
+
+[tool.uv.sources]
+common = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"

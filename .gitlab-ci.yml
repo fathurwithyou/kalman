@@ -19,7 +19,7 @@ lint:
   extends: .uv
   stage: check
   script:
-    - uv sync --locked
+    - uv sync --locked --all-packages
     - uv run ruff format --check .
     - uv run ruff check .
     - uv run ty check
@@ -28,7 +28,7 @@ test:
   extends: .uv
   stage: check
   script:
-    - uv sync --locked
+    - uv sync --locked --all-packages
     - uv run pytest
 
 image:

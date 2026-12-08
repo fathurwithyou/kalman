@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from common import sharding
 from common.config import settings
-from labsense.streamer.scenario import MOTEID, MUTATING, Scenario
+from streamer.scenario import MOTEID, MUTATING, Scenario
 
 
 def event_meta(line: str) -> tuple[datetime | None, int | None]:
