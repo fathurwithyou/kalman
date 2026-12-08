@@ -13,6 +13,7 @@ members = [
     "ingest",
     "labsense",
     "scorer",
+    "serving",
     "streamer",
     "webhook",
 ]
@@ -2277,6 +2278,29 @@ requires-dist = [
     { name = "pandas" },
     { name = "prometheus-client" },
     { name = "psycopg", extras = ["binary"] },
+]
+
+[[package]]
+name = "serving"
+version = "0.1.0"
+source = { editable = "services/serving" }
+dependencies = [
+    { name = "common", extra = ["registry"] },
+    { name = "fastapi" },
+    { name = "pandas" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "common", extras = ["registry"], editable = "libs/common" },
+    { name = "fastapi" },
+    { name = "pandas" },
+    { name = "prometheus-client" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
 ]
 
 [[package]]

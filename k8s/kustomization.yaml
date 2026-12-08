@@ -20,6 +20,8 @@ images:
     newTag: local
   - name: labsense-scorer
     newTag: local
+  - name: labsense-serving
+    newTag: local
   - name: labsense-mlflow
     newTag: local
 configMapGenerator:

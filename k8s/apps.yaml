@@ -191,14 +191,14 @@ spec:
       securityContext: {runAsNonRoot: true}
       containers:
         - name: serve
-          image: labsense
+          image: labsense-serving
           resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {memory: 512Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
-          command: [uvicorn, "labsense.serving.app:app", --host, 0.0.0.0, --port, "8000"]
+          command: [uvicorn, "serving.app:app", --host, 0.0.0.0, --port, "8000"]
           ports:
             - {name: http, containerPort: 8000}
           readinessProbe:
