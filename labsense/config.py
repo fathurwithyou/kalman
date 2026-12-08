@@ -21,9 +21,11 @@ class Settings(BaseSettings):
     max_sleep: timedelta = timedelta(seconds=5)
     scenario_file: Path = Path("/tmp/scenario.yaml")
 
+    replicas: int = 1
     ingest_batch: int = 500
     ingest_linger: timedelta = timedelta(seconds=2)
     lateness: timedelta = timedelta(minutes=10)
+    idle_partition: timedelta = timedelta(minutes=30)
 
     alert_consecutive: int = 3
     alert_cooldown: timedelta = timedelta(hours=1)

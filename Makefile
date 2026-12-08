@@ -1,38 +1,38 @@
-# LabSense on a local k3d cluster. `make up` goes from a clean machine (Docker + k3d + kubectl) to a running
+# LabSense on a local k3d cluster. `make up` goes from a clean machine (Docker + k3d + kubectl + terraform) to a running
 # loop with a served model; `make stream` starts the sensor replay.
-CLUSTER := labsense
-IMAGE   := labsense:local
-MLFLOW  := labsense-mlflow:local
 UV      := ghcr.io/astral-sh/uv:0.13.13-python3.14-trixie-slim
 K       := kubectl -n labsense
 CASE    ?= C01
 # Throwaway container with the repo mounted; its venv stays inside the container, nothing touches the host.
 UVRUN   := docker run --rm -v "$(CURDIR)":/app -w /app -e UV_PROJECT_ENVIRONMENT=/opt/venv $(UV)
 
-.PHONY: up cluster image deploy wait urls stream stop session inject clear check c11 lock test lint down
+.PHONY: up cluster deploy wait urls stream stop session inject clear check c11 lock test lint down
 
-up: cluster image deploy wait urls
+up: cluster deploy wait urls
 
+# k3d cluster and images (infra/cluster); rebuilds and re-imports only when sources changed.
 cluster:
-	k3d cluster list $(CLUSTER) >/dev/null 2>&1 || k3d cluster create $(CLUSTER) --image rancher/k3s:v1.37.3-k3s1 -p "8080:80@loadbalancer" --wait
-
-image:
-	docker build -t $(IMAGE) .
-	docker build --target mlflow-server -t $(MLFLOW) .
-	k3d image import $(IMAGE) $(MLFLOW) -c $(CLUSTER)
+	terraform -chdir=infra/cluster init -input=false
+	terraform -chdir=infra/cluster apply -input=false -auto-approve
 
 # First run: every change-me value in the example gets its own random password.
 k8s/secrets.env:
 	awk -F= -v OFS== '$$2 ~ /^change-me/ { "openssl rand -hex 16" | getline $$2; close("openssl rand -hex 16") } 1' \
 		k8s/secrets.env.example > $@
 
+# Manifests (infra/app). Scale with e.g.
+#   make deploy TF_ARGS="-var 'partitioned_replicas={loader=3,validator=2,scorer=2}'"
+# or keep the values in infra/app/terraform.tfvars.
 deploy: k8s/secrets.env
-	kubectl delete job init -n labsense --ignore-not-found
-	kubectl apply -k k8s
+	# The provider deletes a replaced Job without its pods, so an unfinished one would keep running.
+	-kubectl delete job -n labsense --field-selector status.successful=0 --ignore-not-found
+	terraform -chdir=infra/app init -input=false
+	terraform -chdir=infra/app apply -input=false -auto-approve $(TF_ARGS)
 
 wait:
 	$(K) wait --for=condition=complete job/init --timeout=30m
 	$(K) wait --for=condition=available deployment --all --timeout=10m
+	for s in validator loader scorer; do $(K) rollout status statefulset/$$s --timeout=10m || exit 1; done
 
 urls:
 	@echo "Grafana     http://grafana.localhost:8080   (admin / GF_SECURITY_ADMIN_PASSWORD in k8s/secrets.env)"
@@ -80,4 +80,4 @@ lint:
 	$(UVRUN) sh -c 'uv sync --locked && uv run ruff format --check . && uv run ruff check . && uv run ty check'
 
 down:
-	k3d cluster delete $(CLUSTER)
+	terraform -chdir=infra/cluster destroy -input=false -auto-approve

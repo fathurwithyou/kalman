@@ -16,6 +16,7 @@ import psycopg
 import yaml
 from pydantic import ValidationError
 
+from labsense import sharding
 from labsense.config import settings
 from labsense.streamer.scenario import MOTEID, MUTATING, Scenario
 
@@ -48,10 +49,11 @@ class Streamer:
         payload = json.dumps(
             {"msg_id": msg_id, "sent_at": datetime.now(UTC).isoformat(), "line": line}
         ).encode()
+        subject = f"sensors.raw.{sharding.partition_of(moteid)}.{moteid or 'unknown'}"
         for attempt in range(6):
             try:
                 await self.js.publish(
-                    f"sensors.raw.{moteid or 'unknown'}",
+                    subject,
                     payload,
                     headers={"Nats-Msg-Id": msg_id},
                 )
@@ -95,6 +97,8 @@ async def run(
     source: str, seed: int | None, speedup: float, replay: str | None
 ) -> None:
     db = await psycopg.AsyncConnection.connect(autocommit=True)
+    # One stream at a time: an extra replica waits here as a standby.
+    await db.execute(sharding.LOCK, ("streamer", 0))
     start_line = None
     if replay:
         cur = await db.execute(

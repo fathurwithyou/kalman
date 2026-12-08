@@ -1,12 +1,16 @@
+import asyncio
 import json
+import socket
 from datetime import UTC, datetime
 
 import nats
+import psycopg
 import pyarrow as pa
 import pyarrow.dataset as ds
 from prometheus_client import Counter
 from pyarrow import fs
 
+from labsense import sharding
 from labsense.config import settings
 from labsense.contract import parse_line
 from labsense.ingest.streams import consume
@@ -17,7 +21,8 @@ DLQ_REASONS = Counter(
 
 
 async def validate() -> None:
-    nc = await nats.connect(settings.nats_url)
+    # A reconnect can lose deliveries in flight; exit instead, the restart rewinds.
+    nc = await nats.connect(settings.nats_url, allow_reconnect=False)
     js = nc.jetstream()
     raw_fs, raw_path = fs.FileSystem.from_uri(settings.raw_uri)
 
@@ -47,7 +52,8 @@ async def validate() -> None:
                 }
             )
             if reading:
-                subject = f"sensors.clean.{reading['moteid']}"
+                moteid = reading["moteid"]
+                subject = f"sensors.clean.{sharding.partition_of(moteid)}.{moteid}"
                 body = {
                     **reading,
                     "event_ts": reading["event_ts"].isoformat(),
@@ -82,4 +88,9 @@ async def validate() -> None:
             existing_data_behavior="overwrite_or_ignore",
         )
 
-    await consume(js, "RAW", "validator", handle)
+    lock = await psycopg.AsyncConnection.connect(autocommit=True)
+    partitions = sharding.owned(socket.gethostname())
+    for p in partitions:
+        await lock.execute(sharding.LOCK, ("validator", p))
+    jobs = [consume(nc, lock, "RAW", "validator", handle, p) for p in partitions]
+    await asyncio.gather(*jobs, *([] if jobs else [asyncio.Event().wait()]))

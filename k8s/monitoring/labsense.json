@@ -22,7 +22,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "labsense_model_version",
+          "expr": "max(labsense_model_version)",
           "legendFormat": "{{job}}"
         }
       ],
@@ -48,7 +48,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "labsense_scored_until_seconds * 1000",
+          "expr": "min(labsense_scored_until_seconds) * 1000",
           "legendFormat": ""
         }
       ],
@@ -182,7 +182,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "labsense_consumer_pending",
+          "expr": "sum by (consumer) (labsense_consumer_pending)",
           "legendFormat": "{{consumer}}"
         }
       ],

@@ -1,3 +1,4 @@
+# Sizing: measured peaks under C05 + C10 load; memory is limited, CPU only requested.
 # LabSense processes. All run the `labsense` image; config from labsense-config, secrets from labsense-secrets.
 apiVersion: apps/v1
 kind: Deployment
@@ -14,10 +15,13 @@ spec:
       containers:
         - name: mlflow
           image: labsense-mlflow  # Dockerfile target mlflow-server: full mlflow + psycopg + boto3, nothing else
+          resources: {requests: {cpu: 50m, memory: 640Mi}, limits: {memory: 1536Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
+            # GenAI job workers we never use; they held about 1.8 GiB of this pod
+            - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
             # MLflow rejects Host headers that are not localhost or a private IP unless listed here
             - {name: MLFLOW_SERVER_ALLOWED_HOSTS, value: "mlflow,mlflow:5000,mlflow.localhost,mlflow.localhost:8080"}
           command: [sh, -c]
@@ -57,6 +61,7 @@ spec:
         - name: prefect
           # Official server image (includes asyncpg); clients use prefect-client, which must not be newer.
           image: prefecthq/prefect:3.9.6-python3.14
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 768Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
@@ -97,18 +102,20 @@ spec:
       containers:
         - name: flows
           image: labsense
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 4Gi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           command: [python, -m, labsense.pipeline]
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
-  name: validator
+  name: validator  # each replica owns some of the 6 partitions (labsense/sharding.py)
 spec:
-  replicas: 1  # one worker per consumer keeps per-sensor order
-  strategy: {type: Recreate}
+  serviceName: validator
+  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  podManagementPolicy: Parallel
   selector:
     matchLabels: {app: validator}
   template:
@@ -119,9 +126,12 @@ spec:
       containers:
         - name: validator
           image: labsense
+          resources: {requests: {cpu: 50m, memory: 160Mi}, limits: {memory: 320Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
+          env:
+            - {name: LABSENSE_REPLICAS, value: "2"}
           command: [python, -m, labsense.ingest, validate]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -131,17 +141,19 @@ kind: Service
 metadata:
   name: validator
 spec:
+  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
   selector: {app: validator}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
-  name: loader
+  name: loader  # partitioned like the validator
 spec:
-  replicas: 1
-  strategy: {type: Recreate}
+  serviceName: loader
+  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  podManagementPolicy: Parallel
   selector:
     matchLabels: {app: loader}
   template:
@@ -152,9 +164,12 @@ spec:
       containers:
         - name: loader
           image: labsense
+          resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 384Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
+          env:
+            - {name: LABSENSE_REPLICAS, value: "2"}
           command: [python, -m, labsense.ingest, load]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -164,6 +179,7 @@ kind: Service
 metadata:
   name: loader
 spec:
+  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
   selector: {app: loader}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
@@ -173,7 +189,6 @@ kind: Deployment
 metadata:
   name: serve  # prediction API: stateless, scale with replicas
 spec:
-  replicas: 1
   selector:
     matchLabels: {app: serve}
   template:
@@ -184,6 +199,7 @@ spec:
       containers:
         - name: serve
           image: labsense
+          resources: {requests: {cpu: 200m, memory: 256Mi}, limits: {memory: 512Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
@@ -209,13 +225,47 @@ spec:
   ports:
     - {name: http, port: 8000, targetPort: http}
 ---
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: v1
+kind: Service
 metadata:
-  name: scorer
+  name: serve-pods  # headless, for per-pod scraping
 spec:
-  replicas: 1  # the only writer of predictions and alerts (ADR-10)
-  strategy: {type: Recreate}
+  clusterIP: None
+  selector: {app: serve}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: serve
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: serve}
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: serve
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: serve}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: scorer  # each replica scores and alerts for its own partitions
+spec:
+  serviceName: scorer
+  replicas: 2  # keep equal to LABSENSE_REPLICAS; change both with `make scale`
+  podManagementPolicy: Parallel
   selector:
     matchLabels: {app: scorer}
   template:
@@ -226,10 +276,12 @@ spec:
       containers:
         - name: scorer
           image: labsense
+          resources: {requests: {cpu: 100m, memory: 320Mi}, limits: {memory: 640Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
           env:
+            - {name: LABSENSE_REPLICAS, value: "2"}
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}  # see serve
           command: [python, -m, labsense.scorer]
           ports:
@@ -240,6 +292,7 @@ kind: Service
 metadata:
   name: scorer
 spec:
+  clusterIP: None  # DNS lists every pod, so Prometheus scrapes each
   selector: {app: scorer}
   ports:
     - {name: metrics, port: 9100, targetPort: metrics}
@@ -249,6 +302,7 @@ kind: Deployment
 metadata:
   name: webhook
 spec:
+  replicas: 2
   selector:
     matchLabels: {app: webhook}
   template:
@@ -259,6 +313,10 @@ spec:
       containers:
         - name: webhook
           image: labsense
+          resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 128Mi}}
+          envFrom:
+            - configMapRef: {name: labsense-config}
+            - secretRef: {name: labsense-secrets}
           command: [uvicorn, "labsense.webhook.app:app", --host, 0.0.0.0, --port, "8001"]
           ports:
             - {name: http, containerPort: 8001}
@@ -291,6 +349,7 @@ spec:
       containers:
         - name: streamer
           image: labsense
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 384Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}

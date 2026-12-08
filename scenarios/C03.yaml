@@ -1,0 +1,9 @@
+# C03: sensor 45 drifts up slowly, reaching +6 C after 3 hours of data time.
+# Mote 45 reports densely in the stream split and is not used by C01 or C02.
+# Pass: alert on mote 45 before the drift ends, no alert on another mote caused by it.
+id: C03
+injections:
+  - kind: drift
+    target: [45]
+    magnitude: 6.0
+    duration: PT3H

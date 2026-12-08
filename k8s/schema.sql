@@ -92,6 +92,14 @@ CREATE TABLE truth_log (
 );
 CREATE INDEX ON truth_log (session_id, kind);
 
+-- What the webhook received (alerts and flow failure notices).
+CREATE TABLE received (
+    id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind        text        NOT NULL,
+    payload     jsonb       NOT NULL,
+    received_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Watermarks of the scheduled flow (data time).
 CREATE TABLE pipeline_state (
     key   text PRIMARY KEY,

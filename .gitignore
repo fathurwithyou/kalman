@@ -23,3 +23,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .uv-cache/
+
+# Terraform (state holds the Secret values); .terraform.lock.hcl is committed
+.terraform/
+*.tfstate
+*.tfstate.*

@@ -2,15 +2,15 @@ global:
   scrape_interval: 5s  # the stream runs 60x real time: 5 s of wall time is 5 minutes of data
 scrape_configs:
   - job_name: ingest
-    static_configs:
-      - targets: ["validator:9100", "loader:9100"]
+    dns_sd_configs:
+      - {names: [validator, loader], type: A, port: 9100}
   - job_name: scorer
-    static_configs:
-      - targets: ["scorer:9100"]
+    dns_sd_configs:
+      - {names: [scorer], type: A, port: 9100}
   - job_name: serve
     metrics_path: /metrics/
-    static_configs:
-      - targets: ["serve:8000"]
+    dns_sd_configs:
+      - {names: [serve-pods], type: A, port: 8000}
   - job_name: nats
     static_configs:
       - targets: ["nats:7777"]

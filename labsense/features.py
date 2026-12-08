@@ -11,6 +11,8 @@ from labsense.contract import PLAUSIBLE_TEMPERATURE
 
 WINDOW = timedelta(minutes=5)
 K_NEIGHBOURS = 5
+# Healthy motes stayed within 12.6 C of the room median in 99.99 % of windows.
+MAX_NEIGHBOUR_SPREAD = 15.0
 FEATURES = [
     "temp_mean",
     "temp_std",
@@ -70,7 +72,12 @@ def build(readings: pd.DataFrame, locs: pd.DataFrame) -> pd.DataFrame:
     consecutive = previous["window_start"].eq(f["window_start"] - WINDOW)
     f["temp_delta"] = (f["temp_mean"] - previous["temp_mean"]).where(consecutive)
 
-    reference = f["temp_mean"].between(*PLAUSIBLE_TEMPERATURE)
+    plausible = f["temp_mean"].between(*PLAUSIBLE_TEMPERATURE)
+    room = (
+        f["temp_mean"].where(plausible).groupby(f["window_start"]).transform("median")
+    )
+    # Relative to the room, so a warmer room (C05) keeps the same references.
+    reference = plausible & (f["temp_mean"] - room).abs().le(MAX_NEIGHBOUR_SPREAD)
     f["temp_diff_nb"] = f["temp_mean"] - _neighbour_median(
         f, "temp_mean", reference, locs
     )
@@ -83,8 +90,8 @@ def _neighbour_median(
 ) -> pd.Series:
     """Median of `column` over the K nearest motes with a `reference` value.
 
-    Silent (C06) and implausible motes are skipped for the next nearest one; the median
-    keeps one broken but plausible neighbour from dragging the others' features.
+    Silent (C06) and outlying motes are skipped for the next nearest one; the median
+    keeps one broken neighbour from dragging the others' features.
     """
     wide = (
         f.assign(value=f[column].where(reference))
@@ -118,7 +125,8 @@ def load_readings(
 ) -> pd.DataFrame:
     """Readings with event_ts in [start, end) already ingested at `as_of`."""
     cur = conn.execute(
-        """SELECT moteid, event_ts, epoch, temperature, humidity, voltage FROM readings
+        """SELECT msg_id, moteid, event_ts, epoch, temperature, humidity, voltage
+           FROM readings
            WHERE event_ts >= %s AND event_ts < %s AND qc_status = ANY(%s)
              AND ingested_at <= coalesce(%s, now())""",
         (start, end, list(statuses), as_of),

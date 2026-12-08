@@ -14,6 +14,7 @@ spec:
       containers:
         - name: prometheus
           image: prom/prometheus:v3.16.0
+          resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 256Mi}}
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
@@ -55,6 +56,7 @@ spec:
       containers:
         - name: grafana
           image: grafana/grafana:13.3.2
+          resources: {requests: {cpu: 25m, memory: 448Mi}, limits: {memory: 768Mi}}
           envFrom:  # PGUSER / PGPASSWORD are interpolated into the Postgres datasource
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}

@@ -1,5 +1,5 @@
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from typing import cast
 
@@ -14,7 +14,7 @@ from prefect.client.schemas.objects import FlowRun
 from prefect.deployments import run_deployment
 from pyarrow import fs
 
-from labsense import features, registry
+from labsense import alerting, features, registry
 from labsense.config import settings
 from labsense.contract import parse_line
 
@@ -26,15 +26,11 @@ ALERTED_MOTES = (
 )
 STORED_IDS = """SELECT (SELECT count(*) FROM readings WHERE msg_id {match})
                      + (SELECT count(*) FROM dlq WHERE msg_id {match})"""
-READINGS_IN = """SELECT msg_id, moteid, event_ts, epoch, temperature, humidity, voltage
-                 FROM readings
-                 WHERE event_ts >= %s AND event_ts < %s AND qc_status = ANY(%s)"""
 MODEL_IN = """SELECT max(model_version) FROM predictions
               WHERE window_start >= %s AND window_start <= %s"""
 COUNT_FEATURES = (
     "SELECT count(*) FROM features WHERE window_start >= %s AND window_start < %s"
 )
-STREAK = features.WINDOW * settings.alert_consecutive
 
 
 def span(t: pd.DataFrame) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -56,8 +52,25 @@ def alerts_in(
             ALERTED_MOTES, (start - 2 * settings.alert_cooldown, start)
         ).fetchall()
     }
-    rows = conn.execute(ALERTS_IN, (start, end + STREAK)).fetchall()
+    rows = conn.execute(ALERTS_IN, (start, end + alerting.STREAK)).fetchall()
     return [(m, w) for m, w in rows if m not in before], before
+
+
+def evidence_span(
+    start: pd.Timestamp, end: pd.Timestamp
+) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """Event-time range [lo, hi) needed to re-judge every alert `alerts_in` returns."""
+    # One more window back for temp_delta; the alerting window itself is read whole.
+    return (
+        start - alerting.STREAK - features.WINDOW,
+        end + alerting.STREAK + features.WINDOW,
+    )
+
+
+def vanished(alerts: list[tuple], scored: pd.DataFrame) -> list[tuple]:
+    """The alerts whose fault streak does not exist in `scored`."""
+    still = set(alerting.streak_ends(scored))
+    return [alert for alert in alerts if alert not in still]
 
 
 def caused_by_case(
@@ -72,38 +85,29 @@ def caused_by_case(
     if not alerts:
         return []
     start, end = span(t)
-    cur = conn.execute(
-        READINGS_IN,
-        (
-            start - STREAK - features.WINDOW,
-            end + STREAK,
-            list(features.SERVING_STATUSES),
-        ),
-    )
-    readings = pd.DataFrame(
-        cur.fetchall(), columns=[c.name for c in cur.description or []]
-    )
+    lo, hi = evidence_span(start, end)
+    readings = features.load_readings(conn, lo, hi, features.SERVING_STATUSES)
     originals = pd.DataFrame([r for r, _ in map(parse_line, t["original"]) if r])
     untouched = pd.concat(
         [readings[~readings["msg_id"].isin(t["msg_id"])], originals]
     ).drop(columns="msg_id")
-    ((version,),) = conn.execute(MODEL_IN, (start, end + STREAK)).fetchall()
+    ((version,),) = conn.execute(MODEL_IN, (start, end + alerting.STREAK)).fetchall()
     scored = registry.ProductionModel.load(version).score(
         features.build(untouched, features.load_mote_locs())
     )
-    is_fault = scored.set_index(["moteid", "window_start"])["is_fault"]
-    streak = range(settings.alert_consecutive)
-    return [
-        (m, w)
-        for m, w in alerts
-        if not all(is_fault.get((m, w - k * features.WINDOW), False) for k in streak)
-    ]
+    return vanished(alerts, scored)
 
 
 def sensor_fault(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str, must_alert: bool
+    conn: psycopg.Connection,
+    t: pd.DataFrame,
+    session: str,
+    alert_within: timedelta | None,
 ) -> tuple[bool, str]:
-    """C01 (must alert in time), C02 (may alert): no alert on motes it did not touch."""
+    """C01, C02, C03: no alert caused on motes it did not touch.
+
+    With `alert_within`, a target must also alert that soon after the start.
+    """
     start, end = span(t)
     targets = set(t["moteid"])
     rows, faulty_before = alerts_in(conn, start, end)
@@ -117,7 +121,7 @@ def sensor_fault(
             )
         }
     )
-    in_time = bool(hits) and hits[0] <= start + STREAK
+    in_time = alert_within is None or (bool(hits) and hits[0] <= start + alert_within)
     precision = len(hits) / len(rows) if rows else float("nan")
     first = hits[0] if hits else None
     detail = (
@@ -126,7 +130,22 @@ def sensor_fault(
         f"precision={precision:.2f} "
         f"faulty_before={sorted(faulty_before)}"
     )
-    return bool(targets) and (in_time or not must_alert) and not caused, detail
+    return bool(targets) and in_time and not caused, detail
+
+
+def noisy_room(
+    conn: psycopg.Connection, t: pd.DataFrame, session: str
+) -> tuple[bool, str]:
+    """C04: small noise on every sensor causes no fault alert."""
+    start, end = span(t)
+    alerts, faulty_before = alerts_in(conn, start, end)
+    caused = caused_by_case(conn, t, alerts)
+    detail = (
+        f"noisy_readings={len(t)} alerts={len(alerts)} "
+        f"caused_by_case={sorted({m for m, _ in caused})} "
+        f"faulty_before={sorted(faulty_before)}"
+    )
+    return not t.empty and not caused, detail
 
 
 def room_change(
@@ -375,8 +394,10 @@ def failing_task(
 
 CHECKS = {
     "baseline": no_loss,
-    "C01": partial(sensor_fault, must_alert=True),
-    "C02": partial(sensor_fault, must_alert=False),
+    "C01": partial(sensor_fault, alert_within=alerting.STREAK),
+    "C02": partial(sensor_fault, alert_within=None),
+    "C03": partial(sensor_fault, alert_within=timedelta(hours=3)),
+    "C04": noisy_room,
     "C05": room_change,
     "C06": silent_motes,
     "C07": corrupted,

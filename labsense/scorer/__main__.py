@@ -1,3 +1,4 @@
+import socket
 import time
 from datetime import datetime
 from typing import cast
@@ -6,7 +7,7 @@ import pandas as pd
 import psycopg
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
-from labsense import features
+from labsense import features, sharding
 from labsense.config import settings
 from labsense.registry import ProductionModel, follow_production
 from labsense.scorer import alerts
@@ -43,9 +44,12 @@ def process(
     end: datetime,
     model: ProductionModel,
     locs: pd.DataFrame,
+    partitions: list[int],
 ) -> None:
-    """Score and store the windows in [start, end); queue alerts for fault streaks."""
+    """Score and store this replica's motes for [start, end); queue their alerts."""
+    # Computed over every mote (neighbours), then narrowed to the owned ones.
     f = features.compute(conn, start, end)
+    f = f[(f["moteid"] % sharding.PARTITIONS).isin(partitions)]
     if f.empty:
         return
     features.upsert(conn, f)
@@ -67,9 +71,14 @@ def process(
 def run() -> None:
     model, next_check = None, 0.0
     locs = features.load_mote_locs()
+    partitions = sharding.owned(socket.gethostname())
     with psycopg.connect(autocommit=True) as conn:
+        for p in partitions:
+            conn.execute(sharding.LOCK, ("scorer", p))
         ((done,),) = conn.execute(
-            "SELECT max(window_start) + interval '5 minutes' FROM predictions"
+            """SELECT max(window_start) + interval '5 minutes' FROM predictions
+               WHERE moteid %% %s = ANY(%s)""",
+            (sharding.PARTITIONS, partitions),
         ).fetchall()
         while True:
             if time.monotonic() >= next_check:
@@ -77,10 +86,11 @@ def run() -> None:
                 next_check = time.monotonic() + settings.model_poll.total_seconds()
                 if model:
                     MODEL_VERSION.set(int(model.version))
-            ((newest, oldest),) = conn.execute(
-                "SELECT max(event_ts), min(event_ts) FROM readings"
+            ((newest,),) = conn.execute(
+                sharding.WATERMARK, (settings.idle_partition,)
             ).fetchall()
-            if model and newest:
+            ((oldest,),) = conn.execute("SELECT min(event_ts) FROM readings").fetchall()
+            if model and newest and partitions:
                 watermark = cast(
                     datetime,
                     pd.Timestamp(newest - settings.lateness)
@@ -92,7 +102,7 @@ def run() -> None:
                     pd.Timestamp(oldest).floor(features.WINDOW).to_pydatetime(),
                 )
                 if watermark > start:
-                    process(conn, start, watermark, model, locs)
+                    process(conn, start, watermark, model, locs, partitions)
                     done = watermark
                     SCORED_UNTIL.set(watermark.timestamp())
             alerts.deliver(conn)
@@ -100,6 +110,4 @@ def run() -> None:
 
 
 start_http_server(METRICS_PORT)
-# ponytail: one scorer is the only writer of predictions and alerts,
-# shard by moteid when one can't keep up
 run()

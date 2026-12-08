@@ -6,7 +6,7 @@ import pandas as pd
 import psycopg
 from prefect import flow, task
 
-from labsense import features
+from labsense import features, sharding
 from labsense.config import settings
 from labsense.contract import apply_quality
 from labsense.pipeline.drift import check_drift
@@ -82,9 +82,10 @@ def pipeline(
 ) -> dict:
     with psycopg.connect(autocommit=True) as conn:
         state = dict(conn.execute("SELECT key, value FROM pipeline_state").fetchall())
-        ((newest, oldest),) = conn.execute(
-            "SELECT max(event_ts), min(event_ts) FROM readings"
+        ((newest,),) = conn.execute(
+            sharding.WATERMARK, (settings.idle_partition,)
         ).fetchall()
+        ((oldest,),) = conn.execute("SELECT min(event_ts) FROM readings").fetchall()
     if newest is None:
         return {"skipped": "no readings yet"}
     scheduled = start is None and end is None

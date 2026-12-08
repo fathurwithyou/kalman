@@ -1,6 +1,7 @@
 # One-shot bootstrap, run in order by init containers: S3 buckets -> JetStream streams -> first model.
 # Each step retries (restartPolicy OnFailure) until its dependency is up. Jobs are immutable, so
-# `make deploy` deletes this Job before applying; every step is idempotent and the gate guards re-training.
+# Terraform replaces this Job when its template changes; every step is idempotent and the gate guards
+# re-training.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -35,5 +36,5 @@ spec:
             - secretRef: {name: labsense-secrets}
           command: [python, -m, labsense.training]
           securityContext: {runAsNonRoot: true}
-          resources:
-            requests: {memory: 1Gi}
+          # training peaks near 2.9 GiB, here and in a retrain inside `flows`
+          resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}
