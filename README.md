@@ -5,21 +5,53 @@ by replaying it as a live stream through a local MLOps loop:
 
 ```mermaid
 flowchart LR
-    A[streamer<br/>60× replay] --> B[NATS] --> C[ingest<br/>contract + gate]
-    C --> D[(Parquet)]
-    C --> E[(PostgreSQL)]
-    E --> F[pipeline<br/>PSI + KS drift]
-    F -->|retrain| T[training<br/>canary gate] --> G[MLflow alias]
-    G --> H[scorer] --> I[webhook<br/>alerts]
-    G --> J[serving]
-    H -->|predictions| E
+    subgraph Ingest["1. Streaming Ingestion (Per-Sensor Ordered)"]
+        A["streamer<br/>60× replay + YAML chaos"] -->|publish| B[("NATS JetStream<br/>RAW (6 partitions)")]
+        B -->|pull| C["validator<br/>contract R1–R4 + DuckDB Parquet"]
+        C -->|valid / invalid| D[("NATS JetStream<br/>CLEAN + DLQ")]
+        D -->|upsert| E["loader<br/>ON CONFLICT"]
+    end
+
+    subgraph Storage["2. Storage & Orchestration"]
+        C -->|Hive Parquet S3| S3[("SeaweedFS (S3)<br/>raw archive + MLflow artifacts")]
+        E --> PG[("PostgreSQL 18<br/>OLTP: readings, features,<br/>predictions, alerts, state")]
+        PG <-->|DuckDB QC + 5m features<br/>+ PSI/KS drift| F["pipeline (Prefect 3)<br/>scheduled 1m + backfill"]
+    end
+
+    subgraph MLOps["3. Training, Serving & Alerting"]
+        F -->|drift detected| T["training<br/>DuckDB + HistGBT + canary gate"]
+        T --> ML["MLflow 3<br/>registry + production alias"]
+        ML <-->|model artifacts| S3
+        ML -->|production alias| H["scorer<br/>DuckDB features + data-time alerts"]
+        ML -->|production alias| J["serve (FastAPI)<br/>/predict, HPA 1–4"]
+        PG <-->|readings / predictions / outbox| H
+        H -->|3x consecutive fault| W["webhook<br/>alerts + failure notices"]
+        F -.->|on_failure| W
+        MON["Prometheus + Grafana<br/>metrics + dashboards"]
+    end
 ```
 
-The loop closes through PostgreSQL: ingest keeps adding features, the flow tests them for drift and
-retrains when they moved, and the promoted `production` alias reaches both the scorer and the serving
-API. Batch analytics (quality gate, 5-minute feature aggregation, and split ingestion) run in-process
-on **DuckDB + NumPy** (zero pandas or PyArrow in application code) to match the single-node workload without
-distributed compute overhead. The services are open source; Terraform itself is BSL-licensed.
+The loop closes through PostgreSQL: ingest keeps adding readings, the Prefect flow runs quality checks,
+computes 5-minute features, checks for drift, and retrains when distributions shift, and the promoted
+`production` alias reaches both the scorer and the serving API. Batch analytics (quality gate, 5-minute
+feature aggregation, split ingestion, and Hive Parquet I/O) run in-process on **DuckDB + NumPy** (zero
+pandas or PyArrow in application code) to match the single-node workload without distributed compute
+overhead. The services are open source; Terraform itself is BSL-licensed.
+
+## Component Use Cases & Justifications
+
+| Component | Technology | Use Case | Why This (Not Something Else) |
+|---|---|---|---|
+| **Data Streamer** | Python `asyncio` (`streamer`) | Replays Intel Lab data at ≥60× with seeded random start, `--replay`, live YAML chaos injection (`C01`–`C10`), and `truth_log`. | Streams `.txt.gz` line-by-line (<100 MiB RAM); atomic YAML file swap needs no restart or extra control API. |
+| **Message Broker** | NATS JetStream | Buffers `RAW`, `CLEAN`, and `DLQ` with 6 partitions (`moteid % 6`), per-sensor ordering, and `Nats-Msg-Id` deduplication. | Single lightweight binary (~100 MiB) handles 50–1,045 msg/s with replay & consumer reset; avoids JVM/Kafka operational weight. |
+| **Raw Lakehouse Archive** | Parquet on SeaweedFS (S3) | Stores immutable raw envelopes partitioned by `event_date/event_hour`, plus MLflow model artifacts. | Standard S3 API with Apache-2.0 license (unlike MinIO AGPL); written/queried directly by DuckDB `httpfs` without PyArrow. |
+| **OLTP & State Store** | PostgreSQL 18 | Stores `readings`, `dlq`, `features`, `predictions`, `alerts` (outbox), `sessions`, `truth_log`, plus MLflow & Prefect metadata. | Multi-writer concurrency, `INSERT ... ON CONFLICT` idempotency (C08/C11), and session advisory locks for partition ownership. |
+| **Analytics & Feature Engine** | DuckDB + NumPy | Executes quality gate (R5–R11), 5-min window + K=5 neighbour features, `.txt.gz` split loading, and Parquet S3 I/O. | Workload is 123 MB (single-node): C++ vectorized SQL cuts training peak RAM from ~2.9 GiB to ~1.24 GiB with zero Spark/pandas/PyArrow overhead. |
+| **Orchestrator** | Prefect 3 | Schedules `quality_gate → build_features → check_drift → retrain_and_gate` every 1m with retries, backfill, and `on_failure` webhook. | Parameterized data-time `[start, end)` fits 60× accelerated streams cleanly; far lighter than Airflow. |
+| **Training & Registry** | scikit-learn (`HistGradientBoosting`) + MLflow 3 | Trains fault classifier on 7 relative/behavioural features, tunes F1 threshold on `val`, gates on `canary`, tracks `candidate`/`production`/`archived`. | Tree boosting handles NaN & categorical `moteid` natively; MLflow aliases enable zero-downtime promotion and one-click rollback. |
+| **Batch Scorer & Online API** | `scorer` StatefulSet + FastAPI `serve` | `scorer` evaluates closed windows past watermark and enforces data-time alert rules (3x streak, 1h cooldown); `serve` exposes stateless `/predict`. | Separating stateful scoring from stateless HTTP serving lets `serve` autoscale (HPA 1–4) while `scorer` scales by partition. |
+| **Observability & Alerts** | Prometheus + Grafana + `webhook` | Scrapes ingest lag, DLQ reasons, fault counts per mote, inference latency; `webhook` receives fault alerts and flow failure notices. | Declarative provisioned dashboards + Postgres outbox guarantee alerts are never lost even if webhook restarts. |
+| **Platform & IaC** | k3d (k3s) + Kustomize + Terraform | One-command clean bootstrap (`make up`) with probes, StatefulSets, HPA, PVCs, and per-service images from one `uv.lock`. | Production-like Kubernetes semantics on a single laptop; declarative replica scaling via Terraform variables. |
 
 ## Deliverables
 
