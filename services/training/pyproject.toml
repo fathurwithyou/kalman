@@ -8,7 +8,6 @@ dependencies = [
     "mlflow-skinny",
     "numpy",
     "psycopg[binary]",
-    "pyarrow",
     "scikit-learn",
     "skops",
 ]

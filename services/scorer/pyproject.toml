@@ -7,7 +7,6 @@ dependencies = [
     "httpx",
     "prometheus-client",
     "psycopg[binary]",
-    "pyarrow",
 ]
 
 [tool.uv.sources]

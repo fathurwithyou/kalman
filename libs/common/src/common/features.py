@@ -5,11 +5,9 @@ from datetime import datetime, timedelta
 import duckdb
 import numpy as np
 import psycopg
-import pyarrow as pa
-import pyarrow.compute as pc
 
 from common.config import settings
-from common.contract import PLAUSIBLE_TEMPERATURE
+from common.contract import PLAUSIBLE_TEMPERATURE, Table
 
 WINDOW = timedelta(minutes=5)
 K_NEIGHBOURS = 5
@@ -37,33 +35,61 @@ MODEL_FEATURES = [
 SERVING_STATUSES = ("pending", "pass", "quarantine")
 TRAINING_STATUSES = ("pass",)
 
-READINGS_SCHEMA = pa.schema(
-    [
-        ("msg_id", pa.string()),
-        ("moteid", pa.int64()),
-        ("event_ts", pa.timestamp("us")),
-        ("epoch", pa.int64()),
-        ("temperature", pa.float64()),
-        ("humidity", pa.float64()),
-        ("voltage", pa.float64()),
-    ]
-)
+READINGS_DTYPES: dict[str, str] = {
+    "msg_id": "object",
+    "moteid": "int64",
+    "event_ts": "datetime64[us]",
+    "epoch": "int64",
+    "temperature": "float64",
+    "humidity": "float64",
+    "voltage": "float64",
+}
 
-FEATURES_SCHEMA = pa.schema(
-    [
-        ("moteid", pa.int64()),
-        ("window_start", pa.timestamp("us")),
-        ("temp_mean", pa.float64()),
-        ("temp_std", pa.float64()),
-        ("temp_range", pa.float64()),
-        ("hum_mean", pa.float64()),
-        ("volt_mean", pa.float64()),
-        ("n_readings", pa.int64()),
-        ("temp_delta", pa.float64()),
-        ("temp_diff_nb", pa.float64()),
-        ("hum_diff_nb", pa.float64()),
-    ]
-)
+FEATURES_DTYPES: dict[str, str] = {
+    "moteid": "int64",
+    "window_start": "datetime64[us]",
+    "temp_mean": "float64",
+    "temp_std": "float64",
+    "temp_range": "float64",
+    "hum_mean": "float64",
+    "volt_mean": "float64",
+    "n_readings": "int64",
+    "temp_delta": "float64",
+    "temp_diff_nb": "float64",
+    "hum_diff_nb": "float64",
+}
+
+
+def empty_table(dtypes: dict[str, str]) -> Table:
+    return {k: np.empty(0, dtype=d) for k, d in dtypes.items()}
+
+
+def nrows(t: Table) -> int:
+    return len(next(iter(t.values()))) if t else 0
+
+
+def filter_table(t: Table, mask: np.ndarray) -> Table:
+    return {k: v[mask] for k, v in t.items()}
+
+
+def concat_tables(tables: list[Table]) -> Table:
+    keys = list(tables[0])
+    out: Table = {}
+    for k in keys:
+        arrs = [t[k] for t in tables]
+        if any(isinstance(a, np.ma.MaskedArray) for a in arrs):
+            out[k] = np.ma.concatenate(arrs)
+        else:
+            out[k] = np.concatenate(arrs)
+    return out
+
+
+def to_py(arr: np.ndarray) -> list:
+    return arr.tolist()
+
+
+def to_float(arr: np.ndarray) -> np.ndarray:
+    return np.ma.filled(arr, np.nan).astype(np.float64)
 
 
 def floor_dt(dt: datetime, step: timedelta) -> datetime:
@@ -74,8 +100,8 @@ def floor_dt(dt: datetime, step: timedelta) -> datetime:
     return epoch + timedelta(seconds=floored)
 
 
-def load_mote_locs() -> pa.Table:
-    """Load mote coordinates sorted by moteid as a PyArrow table."""
+def load_mote_locs() -> Table:
+    """Load mote coordinates sorted by moteid as columnar NumPy arrays."""
     path = str(settings.data_dir / "mote_locs.txt")
     with duckdb.connect() as con:
         return con.sql(
@@ -92,16 +118,16 @@ def load_mote_locs() -> pa.Table:
             ORDER BY moteid
             """,
             params=[path],
-        ).to_arrow_table()
+        ).fetchnumpy()
 
 
-def build(readings: pa.Table, locs: pa.Table) -> pa.Table:
+def build(readings: Table, locs: Table) -> Table:
     """One row per (moteid, window_start), from the given readings only.
 
     Callers choose the readings, so they control point-in-time correctness.
     """
-    if readings.num_rows == 0:
-        return FEATURES_SCHEMA.empty_table()
+    if nrows(readings) == 0:
+        return empty_table(FEATURES_DTYPES)
 
     lo_temp, hi_temp = PLAUSIBLE_TEMPERATURE
     window_mins = int(WINDOW.total_seconds() // 60)
@@ -215,7 +241,7 @@ def build(readings: pa.Table, locs: pa.Table) -> pa.Table:
               ON nm.moteid = w.moteid AND nm.window_start = w.window_start
             ORDER BY w.moteid, w.window_start
             """
-        ).to_arrow_table()
+        ).fetchnumpy()
 
 
 def load_readings(
@@ -224,7 +250,7 @@ def load_readings(
     end: datetime,
     statuses: tuple[str, ...],
     as_of: datetime | None = None,
-) -> pa.Table:
+) -> Table:
     """Readings with event_ts in [start, end) already ingested at `as_of`."""
     cur = conn.execute(
         """SELECT msg_id, moteid, event_ts, epoch, temperature, humidity, voltage
@@ -235,12 +261,12 @@ def load_readings(
     )
     rows = cur.fetchall()
     if not rows:
-        return READINGS_SCHEMA.empty_table()
+        return empty_table(READINGS_DTYPES)
     cols = list(zip(*rows, strict=True))
-    return pa.Table.from_arrays(
-        [pa.array(c, type=f.type) for c, f in zip(cols, READINGS_SCHEMA, strict=True)],
-        schema=READINGS_SCHEMA,
-    )
+    return {
+        name: np.array(col, dtype=dtype)
+        for (name, dtype), col in zip(READINGS_DTYPES.items(), cols, strict=True)
+    }
 
 
 def compute(
@@ -249,24 +275,25 @@ def compute(
     end: datetime,
     statuses: tuple[str, ...] = SERVING_STATUSES,
     as_of: datetime | None = None,
-) -> pa.Table:
+) -> Table:
     """Features for windows starting in [start, end).
 
     Reads one extra window back for temp_delta.
     """
     readings = load_readings(conn, start - WINDOW, end, statuses, as_of)
-    if readings.num_rows == 0:
-        return FEATURES_SCHEMA.empty_table()
+    if nrows(readings) == 0:
+        return empty_table(FEATURES_DTYPES)
     f = build(readings, load_mote_locs())
-    return f.filter(pc.field("window_start") >= start)
+    return filter_table(f, f["window_start"] >= np.datetime64(start, "us"))
 
 
-def upsert(conn: psycopg.Connection, f: pa.Table) -> None:
-    if f.num_rows == 0:
+def upsert(conn: psycopg.Connection, f: Table) -> None:
+    n = nrows(f)
+    if n == 0:
         return
-    moteids = f["moteid"].to_pylist()
-    windows = f["window_start"].to_pylist()
-    feat_cols = {name: f[name].to_pylist() for name in FEATURES}
+    moteids = to_py(f["moteid"])
+    windows = to_py(f["window_start"])
+    feat_cols = {name: to_py(f[name]) for name in FEATURES}
     rows = [
         (
             int(moteids[i]),
@@ -281,7 +308,7 @@ def upsert(conn: psycopg.Connection, f: pa.Table) -> None:
                 }
             ),
         )
-        for i in range(f.num_rows)
+        for i in range(n)
     ]
     with conn.cursor() as cur:
         cur.executemany(
@@ -292,12 +319,8 @@ def upsert(conn: psycopg.Connection, f: pa.Table) -> None:
         )
 
 
-def model_input(f: pa.Table) -> np.ndarray:
+def model_input(f: Table) -> np.ndarray:
     """MODEL_FEATURES as a float64 matrix with moteid at column 0 (categorical)."""
-    if f.num_rows == 0:
+    if nrows(f) == 0:
         return np.empty((0, len(MODEL_FEATURES)), dtype=np.float64)
-    cols = [
-        f[name].cast(pa.float64()).to_numpy(zero_copy_only=False)
-        for name in MODEL_FEATURES
-    ]
-    return np.column_stack(cols)
+    return np.column_stack([to_float(f[name]) for name in MODEL_FEATURES])

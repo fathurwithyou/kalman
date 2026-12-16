@@ -3,7 +3,9 @@ from datetime import datetime
 from typing import Literal
 
 import duckdb
-import pyarrow as pa
+import numpy as np
+
+Table = dict[str, np.ndarray]
 
 FIELDS = (
     "date",
@@ -128,19 +130,20 @@ def parse_line(line: str) -> tuple[dict | None, str | None]:
     return reading, None
 
 
-def apply_quality(readings: pa.Table) -> pa.Table:
+def apply_quality(readings: Table) -> Table:
     """Readings with qc_status / qc_reason from the ordered RULES using DuckDB.
 
     Pass at least one hour before the judged range: run- and hour-based rules need it.
     """
-    drop_existing = [
-        c for c in ("qc_status", "qc_reason") if c in readings.column_names
-    ]
-    clean_input = readings.drop_columns(drop_existing) if drop_existing else readings
-    if clean_input.num_rows == 0:
-        return clean_input.append_column(
-            "qc_status", pa.array([], type=pa.string())
-        ).append_column("qc_reason", pa.array([], type=pa.string()))
+    clean_input = {
+        k: v for k, v in readings.items() if k not in ("qc_status", "qc_reason")
+    }
+    if not clean_input or len(next(iter(clean_input.values()))) == 0:
+        return {
+            **clean_input,
+            "qc_status": np.array([], dtype=object),
+            "qc_reason": np.array([], dtype=object),
+        }
 
     min_hourly = 0.2 * EXPECTED_PER_HOUR
     lo_temp, hi_temp = PLAUSIBLE_TEMPERATURE
@@ -223,4 +226,4 @@ def apply_quality(readings: pa.Table) -> pa.Table:
             )
             SELECT * FROM judged ORDER BY moteid, event_ts
             """
-        ).to_arrow_table()
+        ).fetchnumpy()

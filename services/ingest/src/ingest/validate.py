@@ -4,14 +4,12 @@ import socket
 from datetime import UTC, datetime
 
 import nats
+import numpy as np
 import psycopg
-import pyarrow as pa
-import pyarrow.dataset as ds
 from prometheus_client import Counter
-from pyarrow import fs
 
 from common import sharding
-from common.config import settings
+from common.config import s3_connect, settings
 from common.contract import parse_line
 from ingest.streams import consume
 
@@ -20,10 +18,35 @@ DLQ_REASONS = Counter(
 )
 
 
+def _write_archive(rows: list[dict]) -> None:
+    cols = {
+        "msg_id": np.array([r["msg_id"] for r in rows], dtype=object),
+        "stream_seq": np.array([r["stream_seq"] for r in rows], dtype=np.int64),
+        "sent_at": np.array([r["sent_at"] for r in rows], dtype=object),
+        "received_at": np.array([r["received_at"] for r in rows], dtype=object),
+        "line": np.array([r["line"] for r in rows], dtype=object),
+        "event_date": np.array([r["event_date"] for r in rows], dtype=object),
+        "event_hour": np.array([r["event_hour"] for r in rows], dtype=object),
+    }
+    pattern = f"part-{rows[0]['stream_seq']}-{rows[-1]['stream_seq']}-"
+    con, raw_base = s3_connect(settings.raw_uri)
+    with con:
+        con.register("archive_in", cols)
+        con.execute(
+            f"""
+            COPY archive_in TO '{raw_base}' (
+                FORMAT PARQUET,
+                PARTITION_BY (event_date, event_hour),
+                FILENAME_PATTERN '{pattern}',
+                OVERWRITE_OR_IGNORE true
+            )
+            """
+        )
+
+
 async def validate() -> None:
     nc = await nats.connect(settings.nats_url, allow_reconnect=False)
     js = nc.jetstream()
-    raw_fs, raw_path = fs.FileSystem.from_uri(settings.raw_uri)
 
     async def handle(msgs) -> None:
         received_at = datetime.now(UTC).isoformat()
@@ -77,20 +100,7 @@ async def validate() -> None:
             if reason:
                 DLQ_REASONS.labels(reason.split("=")[0]).inc()
         await asyncio.gather(*publishes)
-        await asyncio.to_thread(
-            ds.write_dataset,
-            pa.Table.from_pylist(archive),
-            raw_path,
-            filesystem=raw_fs,
-            format="parquet",
-            partitioning=["event_date", "event_hour"],
-            partitioning_flavor="hive",
-            basename_template=(
-                f"part-{archive[0]['stream_seq']}-{archive[-1]['stream_seq']}"
-                "-{i}.parquet"
-            ),
-            existing_data_behavior="overwrite_or_ignore",
-        )
+        await asyncio.to_thread(_write_archive, archive)
 
     lock = await psycopg.AsyncConnection.connect(autocommit=True)
     partitions = sharding.owned(socket.gethostname())

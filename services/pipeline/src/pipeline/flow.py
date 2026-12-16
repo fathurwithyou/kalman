@@ -3,8 +3,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import numpy as np
 import psycopg
-import pyarrow.compute as pc
 from prefect import flow, task
 
 from common import features, sharding
@@ -39,8 +39,10 @@ def quality_gate(start: datetime, end: datetime) -> dict:
         judged = apply_quality(
             features.load_readings(conn, start - QC_LOOKBACK, end, ALL_STATUSES)
         )
-        judged = judged.filter(pc.field("event_ts") >= start)
-        statuses = judged["qc_status"].to_pylist()
+        judged = features.filter_table(
+            judged, judged["event_ts"] >= np.datetime64(start, "us")
+        )
+        statuses = features.to_py(judged["qc_status"])
         with conn.cursor() as cur:
             cur.execute(
                 """CREATE TEMP TABLE qc (
@@ -50,10 +52,10 @@ def quality_gate(start: datetime, end: datetime) -> dict:
             )
             with cur.copy("COPY qc FROM STDIN") as copy:
                 for row in zip(
-                    judged["moteid"].to_pylist(),
-                    judged["event_ts"].to_pylist(),
+                    features.to_py(judged["moteid"]),
+                    features.to_py(judged["event_ts"]),
                     statuses,
-                    judged["qc_reason"].to_pylist(),
+                    features.to_py(judged["qc_reason"]),
                     strict=True,
                 ):
                     copy.write_row(row)
@@ -71,7 +73,7 @@ def build_features(start: datetime, end: datetime) -> int:
     with psycopg.connect() as conn:
         f = features.compute(conn, start, end)
         features.upsert(conn, f)
-    return f.num_rows
+    return features.nrows(f)
 
 
 @task

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import mlflow.artifacts
 import mlflow.sklearn
-import pyarrow as pa
+import numpy as np
 from mlflow import MlflowClient
 from mlflow.entities import Run
 from mlflow.exceptions import MlflowException
@@ -10,6 +10,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 
 from common import features
 from common.config import settings
+from common.contract import Table
 
 FEATURE_STATS = "feature_stats.json"
 REFERENCE = "reference.json"
@@ -77,24 +78,22 @@ class ProductionModel:
             ),
         )
 
-    def score(self, f: pa.Table) -> pa.Table:
-        if f.num_rows == 0:
-            return (
-                f.append_column("fault_score", pa.array([], type=pa.float64()))
-                .append_column("is_fault", pa.array([], type=pa.bool_()))
-                .append_column("model_version", pa.array([], type=pa.string()))
-            )
+    def score(self, f: Table) -> Table:
+        n = features.nrows(f)
+        if n == 0:
+            return {
+                **f,
+                "fault_score": np.empty(0, dtype=np.float64),
+                "is_fault": np.empty(0, dtype=bool),
+                "model_version": np.empty(0, dtype=object),
+            }
         fault_score = self.estimator.predict_proba(features.model_input(f))[:, 1]
-        return (
-            f.append_column("fault_score", pa.array(fault_score, type=pa.float64()))
-            .append_column(
-                "is_fault", pa.array(fault_score >= self.threshold, type=pa.bool_())
-            )
-            .append_column(
-                "model_version",
-                pa.array([self.version] * f.num_rows, type=pa.string()),
-            )
-        )
+        return {
+            **f,
+            "fault_score": fault_score.astype(np.float64),
+            "is_fault": fault_score >= self.threshold,
+            "model_version": np.array([self.version] * n, dtype=object),
+        }
 
 
 def follow_production(current: ProductionModel | None) -> ProductionModel | None:

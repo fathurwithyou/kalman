@@ -1,22 +1,20 @@
 import argparse
 
+import numpy as np
 import psycopg
-import pyarrow as pa
-import pyarrow.compute as pc
 
 from chaos.checks import CHECKS
+from common import features
 
-TRUTH_SCHEMA = pa.schema(
-    [
-        ("scenario", pa.string()),
-        ("kind", pa.string()),
-        ("moteid", pa.int64()),
-        ("event_ts", pa.timestamp("us")),
-        ("msg_id", pa.string()),
-        ("logged_at", pa.timestamp("us", tz="UTC")),
-        ("original", pa.string()),
-    ]
-)
+TRUTH_DTYPES: dict[str, str] = {
+    "scenario": "object",
+    "kind": "object",
+    "moteid": "object",
+    "event_ts": "object",
+    "msg_id": "object",
+    "logged_at": "object",
+    "original": "object",
+}
 
 parser = argparse.ArgumentParser()
 parser.add_argument("session")
@@ -34,16 +32,16 @@ with psycopg.connect(autocommit=True) as conn:
     ).fetchall()
     if rows:
         cols = list(zip(*rows, strict=True))
-        truth = pa.Table.from_arrays(
-            [pa.array(c, type=f.type) for c, f in zip(cols, TRUTH_SCHEMA, strict=True)],
-            schema=TRUTH_SCHEMA,
-        )
+        truth = {
+            name: np.array(col, dtype=dtype)
+            for (name, dtype), col in zip(TRUTH_DTYPES.items(), cols, strict=True)
+        }
     else:
-        truth = TRUTH_SCHEMA.empty_table()
-    scenarios = set(truth["scenario"].to_pylist())
+        truth = features.empty_table(TRUTH_DTYPES)
+    scenarios = set(features.to_py(truth["scenario"]))
     cases = args.cases or ["baseline", *sorted(scenarios & set(CHECKS))]
     print("| case | pass | detail |\n|---|---|---|")
     for case in cases:
-        subset = truth.filter(pc.field("scenario") == case)
+        subset = features.filter_table(truth, truth["scenario"] == case)
         passed, detail = CHECKS[case](conn, subset, args.session)
         print(f"| {case} | {'PASS' if passed else 'FAIL'} | {detail} |")

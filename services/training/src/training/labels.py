@@ -1,9 +1,9 @@
 import duckdb
 import numpy as np
-import pyarrow as pa
 
 from common import features
 from common.config import settings
+from common.contract import Table
 
 NATURAL_FAULT_TEMP = 60.0
 MIN_FAULT_DELTA = 2.0
@@ -12,25 +12,18 @@ HOUR_US = 3_600 * 1_000_000
 
 
 def labelled_windows(
-    readings: pa.Table, seed: int, locs: pa.Table
-) -> tuple[pa.Table, np.ndarray]:
+    readings: Table, seed: int, locs: Table
+) -> tuple[Table, np.ndarray]:
     """Inject synthetic faults and room changes, then build window features and labels.
 
     A window is faulty if it holds an injected fault of at least MIN_FAULT_DELTA,
     or natural battery death.
     """
     rng = np.random.default_rng(seed)
-    n = readings.num_rows
-    moteid = readings["moteid"].cast(pa.int64()).to_numpy(zero_copy_only=False)
-    event_ts_us = (
-        readings["event_ts"]
-        .cast(pa.timestamp("us"))
-        .cast(pa.int64())
-        .to_numpy(zero_copy_only=False)
-    )
-    temperature = (
-        readings["temperature"].cast(pa.float64()).to_numpy(zero_copy_only=False).copy()
-    )
+    n = features.nrows(readings)
+    moteid = readings["moteid"].astype(np.int64)
+    event_ts_us = readings["event_ts"].astype("datetime64[us]").astype(np.int64)
+    temperature = features.to_float(readings["temperature"]).copy()
     unique_motes = np.unique(moteid)
     first = int(event_ts_us.min())
     last = int(event_ts_us.max()) - 6 * HOUR_US
@@ -68,24 +61,20 @@ def labelled_windows(
             idx = np.flatnonzero(mask)
             faulty[idx[np.abs(delta) >= MIN_FAULT_DELTA]] = True
 
-    mutated = pa.table(
-        {
-            "moteid": readings["moteid"],
-            "event_ts": readings["event_ts"],
-            "temperature": pa.array(temperature, type=pa.float64()),
-            "humidity": readings["humidity"],
-            "voltage": readings["voltage"],
-        }
-    )
+    mutated: Table = {
+        "moteid": moteid,
+        "event_ts": readings["event_ts"],
+        "temperature": temperature,
+        "humidity": readings["humidity"],
+        "voltage": readings["voltage"],
+    }
     f = features.build(mutated, locs)
 
     bad_idx = np.flatnonzero(faulty)
-    bad = pa.table(
-        {
-            "moteid": pa.array(moteid[bad_idx], type=pa.int64()),
-            "event_ts": pa.array(event_ts_us[bad_idx], type=pa.timestamp("us")),
-        }
-    )
+    bad: Table = {
+        "moteid": moteid[bad_idx],
+        "event_ts": readings["event_ts"][bad_idx],
+    }
     window_mins = int(features.WINDOW.total_seconds() // 60)
     with duckdb.connect() as con:
         con.register("feat_in", f)
@@ -110,5 +99,5 @@ def labelled_windows(
               ON b.moteid = f.moteid AND b.window_start = f.window_start
             ORDER BY f.moteid, f.window_start
             """
-        ).to_arrow_table()
-    return f, y_table["y"].to_numpy(zero_copy_only=False).astype(np.int64)
+        ).fetchnumpy()
+    return f, y_table["y"].astype(np.int64)

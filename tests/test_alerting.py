@@ -1,9 +1,10 @@
 from datetime import datetime
 
-import pyarrow as pa
+import numpy as np
 
 from common import alerting, features
 from common.config import settings
+from common.contract import Table
 from scorer.alerts import outside_cooldown
 
 T0 = datetime(2004, 3, 21, 10)
@@ -13,7 +14,7 @@ def window(k: int) -> datetime:
     return T0 + k * features.WINDOW
 
 
-def scored(flags: dict[int, str]) -> pa.Table:
+def scored(flags: dict[int, str]) -> Table:
     """One row per character: F faulty, o healthy, space not scored."""
     rows = [
         (m, window(k), c == "F")
@@ -21,13 +22,11 @@ def scored(flags: dict[int, str]) -> pa.Table:
         for k, c in enumerate(line)
         if c != " "
     ]
-    return pa.table(
-        {
-            "moteid": pa.array([r[0] for r in rows], type=pa.int64()),
-            "window_start": pa.array([r[1] for r in rows], type=pa.timestamp("us")),
-            "is_fault": pa.array([r[2] for r in rows], type=pa.bool_()),
-        }
-    )
+    return {
+        "moteid": np.array([r[0] for r in rows], dtype=np.int64),
+        "window_start": np.array([r[1] for r in rows], dtype="datetime64[us]"),
+        "is_fault": np.array([r[2] for r in rows], dtype=bool),
+    }
 
 
 def test_streak_needs_adjacent_faulty_windows_of_one_mote():

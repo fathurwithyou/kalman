@@ -1,6 +1,6 @@
 from datetime import datetime
 
-import pyarrow as pa
+import numpy as np
 
 from chaos.checks import evidence_span, vanished
 from common import alerting, features
@@ -18,12 +18,10 @@ def test_evidence_covers_the_last_window_that_can_alert():
 def test_alert_vanishes_only_when_its_streak_is_gone():
     windows = [T0 + k * features.WINDOW for k in range(3)]
     rows = [(1, w, True) for w in windows] + [(2, w, w != windows[0]) for w in windows]
-    s = pa.table(
-        {
-            "moteid": pa.array([r[0] for r in rows], type=pa.int64()),
-            "window_start": pa.array([r[1] for r in rows], type=pa.timestamp("us")),
-            "is_fault": pa.array([r[2] for r in rows], type=pa.bool_()),
-        }
-    )
+    s = {
+        "moteid": np.array([r[0] for r in rows], dtype=np.int64),
+        "window_start": np.array([r[1] for r in rows], dtype="datetime64[us]"),
+        "is_fault": np.array([r[2] for r in rows], dtype=bool),
+    }
     alerts = [(m, windows[-1]) for m in (1, 2)]
     assert vanished(alerts, s) == alerts[1:]

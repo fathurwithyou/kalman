@@ -7,7 +7,6 @@ dependencies = [
     "nats-py",
     "prometheus-client",
     "psycopg[binary]",
-    "pyarrow",
 ]
 
 [tool.uv.sources]

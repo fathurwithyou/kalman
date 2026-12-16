@@ -18,7 +18,7 @@ flowchart LR
 The loop closes through PostgreSQL: ingest keeps adding features, the flow tests them for drift and
 retrains when they moved, and the promoted `production` alias reaches both the scorer and the serving
 API. Batch analytics (quality gate, 5-minute feature aggregation, and split ingestion) run in-process
-on **DuckDB + PyArrow** (zero pandas in application code) to match the single-node workload without
+on **DuckDB + NumPy** (zero pandas or PyArrow in application code) to match the single-node workload without
 distributed compute overhead. The services are open source; Terraform itself is BSL-licensed.
 
 ## Deliverables

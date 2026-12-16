@@ -7,17 +7,13 @@ from typing import cast
 import httpx
 import numpy as np
 import psycopg
-import pyarrow as pa
-import pyarrow.compute as pc
-import pyarrow.dataset as ds
 from mlflow import MlflowClient
 from prefect.client.schemas.objects import FlowRun
 from prefect.deployments import run_deployment
-from pyarrow import fs
 
 from common import alerting, features, registry
-from common.config import settings
-from common.contract import parse_line
+from common.config import s3_connect, settings
+from common.contract import Table, parse_line
 
 DEPLOYMENT = "pipeline/pipeline"
 ALERTS_IN = """SELECT moteid, window_start FROM alerts
@@ -34,8 +30,8 @@ COUNT_FEATURES = (
 )
 
 
-def span(t: pa.Table) -> tuple[datetime, datetime]:
-    ts = t["event_ts"].to_pylist()
+def span(t: Table) -> tuple[datetime, datetime]:
+    ts = features.to_py(t["event_ts"])
     return features.floor_dt(min(ts), features.WINDOW), max(ts)
 
 
@@ -66,14 +62,14 @@ def evidence_span(start: datetime, end: datetime) -> tuple[datetime, datetime]:
     )
 
 
-def vanished(alerts: list[tuple], scored: pa.Table) -> list[tuple]:
+def vanished(alerts: list[tuple], scored: Table) -> list[tuple]:
     """The alerts whose fault streak does not exist in `scored`."""
     still = set(alerting.streak_ends(scored))
     return [alert for alert in alerts if alert not in still]
 
 
 def caused_by_case(
-    conn: psycopg.Connection, t: pa.Table, alerts: list[tuple]
+    conn: psycopg.Connection, t: Table, alerts: list[tuple]
 ) -> list[tuple]:
     """The alerts that vanish when injected readings get their originals back.
 
@@ -86,26 +82,26 @@ def caused_by_case(
     start, end = span(t)
     lo, hi = evidence_span(start, end)
     readings = features.load_readings(conn, lo, hi, features.SERVING_STATUSES)
-    touched_ids = {m for m in t["msg_id"].to_pylist() if m is not None}
-    keep = pa.array(
-        [m not in touched_ids for m in readings["msg_id"].to_pylist()],
-        type=pa.bool_(),
+    touched_ids = {m for m in features.to_py(t["msg_id"]) if m is not None}
+    keep = np.array(
+        [m not in touched_ids for m in features.to_py(readings["msg_id"])],
+        dtype=bool,
     )
-    cols = ["moteid", "event_ts", "epoch", "temperature", "humidity", "voltage"]
-    untouched_base = readings.filter(keep).select(cols)
+    cols = ("moteid", "event_ts", "epoch", "temperature", "humidity", "voltage")
+    untouched_base = {c: readings[c][keep] for c in cols}
     orig_rows = [
         r
-        for line in t["original"].to_pylist()
+        for line in features.to_py(t["original"])
         if line is not None
         for r, _ in [parse_line(line)]
         if r
     ]
     if orig_rows:
-        orig_schema = untouched_base.schema
-        originals = pa.Table.from_pylist(
-            [{c: r[c] for c in cols} for r in orig_rows], schema=orig_schema
-        )
-        untouched = pa.concat_tables([untouched_base, originals])
+        originals = {
+            c: np.array([r[c] for r in orig_rows], dtype=features.READINGS_DTYPES[c])
+            for c in cols
+        }
+        untouched = features.concat_tables([untouched_base, originals])
     else:
         untouched = untouched_base
     ((version,),) = conn.execute(MODEL_IN, (start, end + alerting.STREAK)).fetchall()
@@ -117,7 +113,7 @@ def caused_by_case(
 
 def sensor_fault(
     conn: psycopg.Connection,
-    t: pa.Table,
+    t: Table,
     session: str,
     alert_within: timedelta | None,
 ) -> tuple[bool, str]:
@@ -126,7 +122,7 @@ def sensor_fault(
     With `alert_within`, a target must also alert that soon after the start.
     """
     start, end = span(t)
-    targets = {int(m) for m in t["moteid"].to_pylist() if m is not None}
+    targets = {int(m) for m in features.to_py(t["moteid"]) if m is not None}
     rows, faulty_before = alerts_in(conn, start, end)
     hits = sorted(w for m, w in rows if m in targets)
     others = sorted({m for m, _ in rows if m not in targets})
@@ -150,22 +146,20 @@ def sensor_fault(
     return bool(targets) and in_time and not caused, detail
 
 
-def noisy_room(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
+def noisy_room(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C04: small noise on every sensor causes no fault alert."""
     start, end = span(t)
     alerts, faulty_before = alerts_in(conn, start, end)
     caused = caused_by_case(conn, t, alerts)
     detail = (
-        f"noisy_readings={t.num_rows} alerts={len(alerts)} "
+        f"noisy_readings={features.nrows(t)} alerts={len(alerts)} "
         f"caused_by_case={sorted({m for m, _ in caused})} "
         f"faulty_before={sorted(faulty_before)}"
     )
-    return t.num_rows > 0 and not caused, detail
+    return features.nrows(t) > 0 and not caused, detail
 
 
-def room_change(
-    conn: psycopg.Connection, t: pa.Table, session: str
-) -> tuple[bool, str]:
+def room_change(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C05: drift found, a retrained candidate gated, no alert from the room change."""
     start, end = span(t)
     cur = conn.execute(
@@ -173,7 +167,7 @@ def room_change(
         (start,),
     )
     drifted = [feature for (feature,) in cur.fetchall()]
-    injected_at = min(t["logged_at"].to_pylist()).timestamp() * 1000
+    injected_at = min(features.to_py(t["logged_at"])).timestamp() * 1000
     gated = [
         f"v{v.version}:{v.tags.get('status')}"
         for v in MlflowClient().search_model_versions(f"name='{settings.model_name}'")
@@ -189,17 +183,15 @@ def room_change(
     return bool(drifted) and bool(gated) and not caused, detail
 
 
-def silent_motes(
-    conn: psycopg.Connection, t: pa.Table, session: str
-) -> tuple[bool, str]:
+def silent_motes(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C06: the silence alerts no neighbour; neighbour features skip silent motes."""
     start, end = span(t)
-    stopped = {int(m) for m in t["moteid"].to_pylist() if m is not None}
+    stopped = {int(m) for m in features.to_py(t["moteid"]) if m is not None}
     locs = features.load_mote_locs()
-    mote_ids = locs["moteid"].to_numpy(zero_copy_only=False)
-    xs = locs["x"].to_numpy(zero_copy_only=False)
-    ys = locs["y"].to_numpy(zero_copy_only=False)
-    idx_by_mote = {int(m): i for i, m in enumerate(mote_ids)}
+    mote_ids = locs["moteid"]
+    xs = locs["x"]
+    ys = locs["y"]
+    idx_by_mote = {int(m): i for i, m in enumerate(mote_ids.tolist())}
     neighbours = set()
     for mote in stopped:
         i = idx_by_mote[mote]
@@ -227,12 +219,12 @@ def silent_motes(
     return not caused, detail
 
 
-def corrupted(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
+def corrupted(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C07: every corrupted message is in the DLQ with a reason; ingest carried on."""
     ids = [
         msg_id
         for kind, msg_id in zip(
-            t["kind"].to_pylist(), t["msg_id"].to_pylist(), strict=True
+            features.to_py(t["kind"]), features.to_py(t["msg_id"]), strict=True
         )
         if kind and "corrupt" in kind
     ]
@@ -241,7 +233,7 @@ def corrupted(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool
             "SELECT msg_id, reason FROM dlq WHERE msg_id = ANY(%s)", (ids,)
         ).fetchall()
     )
-    max_logged = max(t["logged_at"].to_pylist())
+    max_logged = max(features.to_py(t["logged_at"]))
     ((alive,),) = conn.execute(
         "SELECT max(ingested_at) > %s FROM readings", (max_logged,)
     ).fetchall()
@@ -254,20 +246,20 @@ def corrupted(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool
     )
 
 
-def duplicated(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
+def duplicated(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C08: re-sent messages carry new ids, so any in `readings` is a duplicate."""
-    ids = t["msg_id"].to_pylist()
+    ids = features.to_py(t["msg_id"])
     ((stored,),) = conn.execute(
         "SELECT count(*) FROM readings WHERE msg_id = ANY(%s)", (ids,)
     ).fetchall()
     return stored == 0, f"resent={len(ids)} stored_as_new_rows={stored}"
 
 
-def late(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
+def late(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C09: late messages are stored and features equal a recompute on complete data."""
     start, end = span(t)
     end = features.floor_dt(end, features.WINDOW) + features.WINDOW
-    ids = t["msg_id"].to_pylist()
+    ids = features.to_py(t["msg_id"])
     ((arrived,),) = conn.execute(
         STORED_IDS.format(match="= ANY(%(ids)s)"), {"ids": ids}
     ).fetchall()
@@ -287,8 +279,16 @@ def late(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str
     )
     stored = {(int(m), w): d for m, w, d in cur.fetchall()}
     fresh = features.compute(conn, start, end)
+    n_fresh = features.nrows(fresh)
+    fresh_cols = {
+        k: features.to_py(fresh[k])
+        for k in ("moteid", "window_start", *features.FEATURES)
+    }
     fresh_map = {
-        (int(row["moteid"]), row["window_start"]): row for row in fresh.to_pylist()
+        (int(fresh_cols["moteid"][i]), fresh_cols["window_start"][i]): {
+            c: fresh_cols[c][i] for c in features.FEATURES
+        }
+        for i in range(n_fresh)
     }
     keys = set(stored) | set(fresh_map)
     differing = 0
@@ -309,15 +309,15 @@ def late(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str
         )
         if not np.isclose(a, b, equal_nan=True).all():
             differing += 1
-    passed = arrived == len(ids) and len(stored) == fresh.num_rows and differing == 0
+    passed = arrived == len(ids) and len(stored) == n_fresh and differing == 0
     detail = (
-        f"late={len(ids)} arrived={arrived} windows={len(stored)}/{fresh.num_rows} "
+        f"late={len(ids)} arrived={arrived} windows={len(stored)}/{n_fresh} "
         f"differing_features={differing}"
     )
     return passed, detail
 
 
-def no_loss(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
+def no_loss(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """Baseline and C10: nothing lost and the system keeps up.
 
     Every sent message is in the raw archive, consumers have no lag, every window
@@ -329,15 +329,16 @@ def no_loss(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, 
     if row is None:
         return False, f"unknown session {session}"
     sent, first_ts = row
-    raw_fs, raw_path = fs.FileSystem.from_uri(settings.raw_uri)
-    archive = ds.dataset(
-        raw_path, filesystem=raw_fs, format="parquet", partitioning="hive"
-    )
-    msg_ids = archive.to_table(
-        columns=["msg_id"],
-        filter=pc.starts_with(pc.field("msg_id"), pattern=f"{session}-"),  # ty: ignore[missing-attribute]
-    )
-    archived = pc.count_distinct(msg_ids["msg_id"]).as_py()  # ty: ignore[missing-attribute]
+    con, raw_base = s3_connect(settings.raw_uri)
+    with con:
+        ((archived,),) = con.sql(
+            f"""
+            SELECT count(DISTINCT msg_id)
+            FROM read_parquet('{raw_base}/**/*.parquet', hive_partitioning=true)
+            WHERE starts_with(msg_id, ?)
+            """,
+            params=[f"{session}-"],
+        ).fetchall()
     ((stored,),) = conn.execute(
         STORED_IDS.format(match="LIKE %(ids)s"), {"ids": f"{session}-%"}
     ).fetchall()
@@ -365,9 +366,7 @@ def no_loss(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, 
     )
 
 
-def failing_task(
-    conn: psycopg.Connection, t: pa.Table, session: str
-) -> tuple[bool, str]:
+def failing_task(conn: psycopg.Connection, t: Table, session: str) -> tuple[bool, str]:
     """C11: a forced build_features failure notifies the webhook.
 
     A rerun of the same range leaves the same row counts, since every step upserts.

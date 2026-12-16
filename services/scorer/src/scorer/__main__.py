@@ -3,13 +3,14 @@ import time
 from collections import Counter
 from datetime import datetime
 
+import numpy as np
 import psycopg
-import pyarrow as pa
 from prometheus_client import Counter as PromCounter
 from prometheus_client import Gauge, Histogram, start_http_server
 
 from common import features, sharding
 from common.config import settings
+from common.contract import Table
 from common.registry import ProductionModel, follow_production
 from scorer import alerts
 
@@ -46,27 +47,23 @@ def process(
     start: datetime,
     end: datetime,
     model: ProductionModel,
-    locs: pa.Table,
+    locs: Table,
     partitions: list[int],
 ) -> None:
     """Score and store this replica's motes for [start, end); queue their alerts."""
     f = features.compute(conn, start, end)
-    owned = set(partitions)
-    mask = pa.array(
-        [m % sharding.PARTITIONS in owned for m in f["moteid"].to_pylist()],
-        type=pa.bool_(),
-    )
-    f = f.filter(mask)
-    if f.num_rows == 0:
+    mask = np.isin(f["moteid"] % sharding.PARTITIONS, partitions)
+    f = features.filter_table(f, mask)
+    if features.nrows(f) == 0:
         return
     features.upsert(conn, f)
     with LATENCY.time():
         scored = model.score(f)
-    moteids = scored["moteid"].to_pylist()
-    windows = scored["window_start"].to_pylist()
-    versions = scored["model_version"].to_pylist()
-    scores = scored["fault_score"].to_pylist()
-    flags = scored["is_fault"].to_pylist()
+    moteids = features.to_py(scored["moteid"])
+    windows = features.to_py(scored["window_start"])
+    versions = features.to_py(scored["model_version"])
+    scores = features.to_py(scored["fault_score"])
+    flags = features.to_py(scored["is_fault"])
     rows = [
         {
             "moteid": int(m),
@@ -81,7 +78,7 @@ def process(
     ]
     with conn.cursor() as cur:
         cur.executemany(UPSERT_PREDICTION, rows)
-    SCORED.inc(scored.num_rows)
+    SCORED.inc(features.nrows(scored))
     for moteid, count in Counter(
         m for m, flag in zip(moteids, flags, strict=True) if flag
     ).items():

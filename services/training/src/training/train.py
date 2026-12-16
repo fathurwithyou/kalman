@@ -7,8 +7,6 @@ import mlflow
 import mlflow.sklearn
 import numpy as np
 import psycopg
-import pyarrow as pa
-import pyarrow.compute as pc
 import skops.io
 from mlflow import MlflowClient
 from sklearn.ensemble import HistGradientBoostingClassifier
@@ -21,7 +19,7 @@ from sklearn.metrics import (
 
 from common import features, registry
 from common.config import settings
-from common.contract import CONTRACT_RANGE, PERIOD, apply_quality
+from common.contract import CONTRACT_RANGE, PERIOD, Table, apply_quality
 from training.labels import labelled_windows
 
 EXPERIMENT = "labsense"
@@ -33,21 +31,19 @@ PARAMS = {
 }
 SEEDS = {"train": 1, "val": 2, "canary": 3}
 
-TRAINING_READINGS_SCHEMA = pa.schema(
-    [
-        ("moteid", pa.int64()),
-        ("event_ts", pa.timestamp("us")),
-        ("epoch", pa.int64()),
-        ("temperature", pa.float64()),
-        ("humidity", pa.float64()),
-        ("voltage", pa.float64()),
-        ("qc_status", pa.string()),
-        ("qc_reason", pa.string()),
-    ]
+TRAINING_COLS = (
+    "moteid",
+    "event_ts",
+    "epoch",
+    "temperature",
+    "humidity",
+    "voltage",
+    "qc_status",
+    "qc_reason",
 )
 
 
-def read_split(name: str, since: datetime | None = None) -> pa.Table:
+def read_split(name: str, since: datetime | None = None) -> Table:
     """Contract-valid readings of a split from `since` on, with their qc_status.
 
     DuckDB streams directly from the gzipped split file and filters before parsing.
@@ -112,11 +108,11 @@ def read_split(name: str, since: datetime | None = None) -> pa.Table:
               )
             """,
             params=[path, cutoff],
-        ).to_arrow_table()
+        ).fetchnumpy()
     return apply_quality(raw)
 
 
-def _data_version(passed: pa.Table) -> str:
+def _data_version(passed: Table) -> str:
     with duckdb.connect() as con:
         con.register("passed_in", passed)
         ordered = con.sql(
@@ -125,45 +121,44 @@ def _data_version(passed: pa.Table) -> str:
             FROM passed_in
             ORDER BY moteid, event_ts
             """
-        ).to_arrow_table()
+        ).fetchnumpy()
     h = hashlib.sha256()
     for name in ("moteid", "event_ts", "temperature"):
-        arr = ordered[name].combine_chunks()
-        h.update(arr.to_numpy(zero_copy_only=False).tobytes())
+        h.update(np.ascontiguousarray(ordered[name]).tobytes())
     return h.hexdigest()[:16]
 
 
-def _feature_stats(clean: pa.Table) -> dict[str, dict[str, float]]:
+def _feature_stats(clean: Table) -> dict[str, dict[str, float]]:
     means: dict[str, float] = {}
     stds: dict[str, float] = {}
     for col in features.MODEL_FEATURES[1:]:
-        arr = clean[col].cast(pa.float64()).to_numpy(zero_copy_only=False)
+        arr = features.to_float(clean[col])
         valid = arr[~np.isnan(arr)]
         means[col] = float(np.mean(valid)) if len(valid) else float("nan")
         stds[col] = float(np.std(valid, ddof=1)) if len(valid) > 1 else float("nan")
     return {"mean": means, "std": stds}
 
 
-def _reference_sample(clean: pa.Table) -> dict[str, list[float]]:
-    n = clean.num_rows
+def _reference_sample(clean: Table) -> dict[str, list[float]]:
+    n = features.nrows(clean)
     if n > 20_000:
         idx = np.random.default_rng(0).choice(n, size=20_000, replace=False)
-        sample = clean.take(idx)
+        sample = {k: v[idx] for k, v in clean.items()}
     else:
         sample = clean
     ref: dict[str, list[float]] = {}
     for col in features.FEATURES:
-        arr = sample[col].cast(pa.float64()).to_numpy(zero_copy_only=False)
+        arr = features.to_float(sample[col])
         ref[col] = arr[~np.isnan(arr)].tolist()
     return ref
 
 
-def train_and_register(readings: pa.Table, source: str) -> str:
+def train_and_register(readings: Table, source: str) -> str:
     """Train on passed readings, tune on val, score canary, register a candidate."""
     locs = features.load_mote_locs()
-    passed = readings.filter(pc.field("qc_status") == "pass")
+    passed = features.filter_table(readings, readings["qc_status"] == "pass")
     f_train, y_train = labelled_windows(passed, SEEDS["train"], locs)
-    train_windows = f_train.num_rows
+    train_windows = features.nrows(f_train)
 
     model = HistGradientBoostingClassifier(
         **PARAMS, categorical_features=[0], random_state=0
@@ -172,7 +167,9 @@ def train_and_register(readings: pa.Table, source: str) -> str:
     del f_train, y_train
 
     val = read_split("val")
-    val_serving = val.filter(pc.field("qc_status").isin(features.SERVING_STATUSES))
+    val_serving = features.filter_table(
+        val, np.isin(val["qc_status"], features.SERVING_STATUSES)
+    )
     f_val, y_val = labelled_windows(val_serving, SEEDS["val"], locs)
     del val, val_serving
     val_score = model.predict_proba(features.model_input(f_val))[:, 1]
@@ -183,8 +180,8 @@ def train_and_register(readings: pa.Table, source: str) -> str:
     del f_val, y_val, val_score
 
     canary = read_split("canary")
-    canary_serving = canary.filter(
-        pc.field("qc_status").isin(features.SERVING_STATUSES)
+    canary_serving = features.filter_table(
+        canary, np.isin(canary["qc_status"], features.SERVING_STATUSES)
     )
     f_can, y_can = labelled_windows(canary_serving, SEEDS["canary"], locs)
     del canary, canary_serving
@@ -253,19 +250,23 @@ def retrain(end: datetime) -> tuple[str, bool]:
             ).fetchall()
         )
 
-    if recent.num_rows > 0 and flagged:
-        keep = [
-            (int(m), features.floor_dt(ts, features.WINDOW)) not in flagged
-            for m, ts in zip(
-                recent["moteid"].to_pylist(),
-                recent["event_ts"].to_pylist(),
-                strict=True,
-            )
-        ]
-        recent = recent.filter(pa.array(keep, type=pa.bool_()))
+    if features.nrows(recent) > 0 and flagged:
+        keep = np.array(
+            [
+                (int(m), features.floor_dt(ts, features.WINDOW)) not in flagged
+                for m, ts in zip(
+                    features.to_py(recent["moteid"]),
+                    features.to_py(recent["event_ts"]),
+                    strict=True,
+                )
+            ],
+            dtype=bool,
+        )
+        recent = features.filter_table(recent, keep)
 
-    if recent.num_rows > 0:
-        ts = recent["event_ts"].to_pylist()
+    n_recent = features.nrows(recent)
+    if n_recent > 0:
+        ts = features.to_py(recent["event_ts"])
         covered = max(ts) - min(ts)
     else:
         covered = timedelta(0)
@@ -276,22 +277,17 @@ def retrain(end: datetime) -> tuple[str, bool]:
         since=datetime.fromisoformat(manifest["train"]["to"]) - (span - covered),
     )
 
-    recent_aligned = pa.table(
-        {
-            "moteid": recent["moteid"],
-            "event_ts": recent["event_ts"],
-            "epoch": recent["epoch"],
-            "temperature": recent["temperature"],
-            "humidity": recent["humidity"],
-            "voltage": recent["voltage"],
-            "qc_status": pa.array(["pass"] * recent.num_rows, type=pa.string()),
-            "qc_reason": pa.array([None] * recent.num_rows, type=pa.string()),
-        },
-        schema=TRAINING_READINGS_SCHEMA,
-    )
-    history_aligned = history.select(TRAINING_READINGS_SCHEMA.names).cast(
-        TRAINING_READINGS_SCHEMA
-    )
-    readings = pa.concat_tables([history_aligned, recent_aligned])
+    recent_aligned: Table = {
+        "moteid": recent["moteid"].astype(np.int64),
+        "event_ts": recent["event_ts"].astype("datetime64[us]"),
+        "epoch": recent["epoch"].astype(np.int64),
+        "temperature": recent["temperature"].astype(np.float64),
+        "humidity": recent["humidity"].astype(np.float64),
+        "voltage": recent["voltage"].astype(np.float64),
+        "qc_status": np.array(["pass"] * n_recent, dtype=object),
+        "qc_reason": np.array([None] * n_recent, dtype=object),
+    }
+    history_aligned = {c: history[c] for c in TRAINING_COLS}
+    readings = features.concat_tables([history_aligned, recent_aligned])
     version = train_and_register(readings, source=f"retrain@{end:%Y-%m-%dT%H:%M}")
     return version, registry.gate(version)

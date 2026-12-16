@@ -1,6 +1,9 @@
+import os
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
+import duckdb
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -47,3 +50,30 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def s3_connect(uri: str) -> tuple[duckdb.DuckDBPyConnection, str]:
+    """Open a DuckDB connection configured for an S3 (or local) raw archive URI."""
+    con = duckdb.connect()
+    if ext_dir := os.environ.get("DUCKDB_EXTENSION_DIRECTORY"):
+        con.execute(f"SET extension_directory = '{ext_dir}'")
+    parsed = urlparse(uri)
+    if parsed.scheme != "s3":
+        return con, parsed.path
+    params = parse_qs(parsed.query)
+    endpoint = params.get("endpoint_override", [""])[0]
+    use_ssl = params.get("scheme", ["https"])[0] == "https"
+    con.execute("LOAD httpfs")
+    opts = [
+        "TYPE S3",
+        f"KEY_ID '{os.environ.get('AWS_ACCESS_KEY_ID', '')}'",
+        f"SECRET '{os.environ.get('AWS_SECRET_ACCESS_KEY', '')}'",
+        f"REGION '{os.environ.get('AWS_DEFAULT_REGION', 'us-east-1')}'",
+        "URL_STYLE 'path'",
+        f"USE_SSL {'true' if use_ssl else 'false'}",
+    ]
+    if endpoint:
+        opts.append(f"ENDPOINT '{endpoint}'")
+    con.execute(f"CREATE SECRET ({', '.join(opts)})")
+    base = f"s3://{parsed.netloc}{parsed.path}".rstrip("/")
+    return con, base

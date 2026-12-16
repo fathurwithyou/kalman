@@ -6,7 +6,6 @@ dependencies = [
     "common[registry]",
     "fastapi",
     "prometheus-client",
-    "pyarrow",
     "pydantic",
     "uvicorn",
 ]

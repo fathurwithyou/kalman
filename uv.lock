@@ -277,7 +277,6 @@ dependencies = [
     { name = "numpy" },
     { name = "prefect-client" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [package.metadata]
@@ -288,7 +287,6 @@ requires-dist = [
     { name = "numpy" },
     { name = "prefect-client", specifier = ">=3.9.6,<3.10" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [[package]]
@@ -388,7 +386,6 @@ dependencies = [
     { name = "duckdb" },
     { name = "numpy" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
     { name = "pydantic-settings" },
 ]
 
@@ -407,7 +404,6 @@ requires-dist = [
     { name = "numpy" },
     { name = "pandas", marker = "extra == 'registry'" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
     { name = "pydantic-settings" },
     { name = "scikit-learn", marker = "extra == 'registry'" },
     { name = "skops", marker = "extra == 'registry'" },
@@ -971,7 +967,6 @@ dependencies = [
     { name = "nats-py" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [package.metadata]
@@ -980,7 +975,6 @@ requires-dist = [
     { name = "nats-py" },
     { name = "prometheus-client" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [[package]]
@@ -1610,7 +1604,6 @@ dependencies = [
     { name = "numpy" },
     { name = "prefect-client" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
     { name = "scipy" },
     { name = "training" },
 ]
@@ -1623,7 +1616,6 @@ requires-dist = [
     { name = "numpy" },
     { name = "prefect-client", specifier = ">=3.9.6,<3.10" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
     { name = "scipy" },
     { name = "training", editable = "services/training" },
 ]
@@ -2304,7 +2296,6 @@ dependencies = [
     { name = "httpx" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [package.metadata]
@@ -2313,7 +2304,6 @@ requires-dist = [
     { name = "httpx" },
     { name = "prometheus-client" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
 ]
 
 [[package]]
@@ -2324,7 +2314,6 @@ dependencies = [
     { name = "common", extra = ["registry"] },
     { name = "fastapi" },
     { name = "prometheus-client" },
-    { name = "pyarrow" },
     { name = "pydantic" },
     { name = "uvicorn" },
 ]
@@ -2334,7 +2323,6 @@ requires-dist = [
     { name = "common", extras = ["registry"], editable = "libs/common" },
     { name = "fastapi" },
     { name = "prometheus-client" },
-    { name = "pyarrow" },
     { name = "pydantic" },
     { name = "uvicorn" },
 ]
@@ -2493,7 +2481,6 @@ dependencies = [
     { name = "mlflow-skinny" },
     { name = "numpy" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pyarrow" },
     { name = "scikit-learn" },
     { name = "skops" },
 ]
@@ -2505,7 +2492,6 @@ requires-dist = [
     { name = "mlflow-skinny" },
     { name = "numpy" },
     { name = "psycopg", extras = ["binary"] },
-    { name = "pyarrow" },
     { name = "scikit-learn" },
     { name = "skops" },
 ]

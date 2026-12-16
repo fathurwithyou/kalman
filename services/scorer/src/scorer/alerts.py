@@ -3,12 +3,13 @@ import math
 from datetime import datetime
 
 import httpx
+import numpy as np
 import psycopg
-import pyarrow as pa
 from prometheus_client import Counter
 
 from common import alerting, features
 from common.config import settings
+from common.contract import Table
 from common.registry import ProductionModel
 
 SCORES_IN = """
@@ -19,13 +20,11 @@ INSERT_ALERT = """
     VALUES (%s, %s, %s, %s)
     ON CONFLICT DO NOTHING"""
 ALERTS = Counter("labsense_alerts_total", "Alerts delivered to the webhook", ["moteid"])
-SCORED_SCHEMA = pa.schema(
-    [
-        ("moteid", pa.int64()),
-        ("window_start", pa.timestamp("us")),
-        ("is_fault", pa.bool_()),
-    ]
-)
+SCORED_DTYPES: dict[str, str] = {
+    "moteid": "int64",
+    "window_start": "datetime64[us]",
+    "is_fault": "bool",
+}
 
 
 def outside_cooldown(
@@ -44,20 +43,23 @@ def queue(
     conn: psycopg.Connection,
     start: datetime,
     end: datetime,
-    scored: pa.Table,
+    scored: Table,
     model: ProductionModel,
-    locs: pa.Table,
+    locs: Table,
 ) -> None:
     """Store an alert per fault streak closing in [start, end), unless cooling down."""
+    n = features.nrows(scored)
+    cols = {k: features.to_py(v) for k, v in scored.items()}
     by_window = {
-        (int(row["moteid"]), row["window_start"]): row for row in scored.to_pylist()
+        (int(cols["moteid"][i]), cols["window_start"][i]): {k: cols[k][i] for k in cols}
+        for i in range(n)
     }
     loc_by_mote = {
         int(m): (float(x), float(y))
         for m, x, y in zip(
-            locs["moteid"].to_pylist(),
-            locs["x"].to_pylist(),
-            locs["y"].to_pylist(),
+            features.to_py(locs["moteid"]),
+            features.to_py(locs["x"]),
+            features.to_py(locs["y"]),
             strict=True,
         )
     }
@@ -70,16 +72,13 @@ def queue(
     )
     rows = conn.execute(SCORES_IN, (start - alerting.STREAK, end)).fetchall()
     if rows:
-        cols = list(zip(*rows, strict=True))
-        stored = pa.Table.from_arrays(
-            [
-                pa.array(c, type=f.type)
-                for c, f in zip(cols, SCORED_SCHEMA, strict=True)
-            ],
-            schema=SCORED_SCHEMA,
-        )
+        scols = list(zip(*rows, strict=True))
+        stored = {
+            name: np.array(col, dtype=dtype)
+            for (name, dtype), col in zip(SCORED_DTYPES.items(), scols, strict=True)
+        }
     else:
-        stored = SCORED_SCHEMA.empty_table()
+        stored = features.empty_table(SCORED_DTYPES)
     ends = [
         end_key
         for end_key in alerting.streak_ends(stored)

@@ -1,10 +1,11 @@
 from collections import Counter
 from datetime import datetime, timedelta
 
-import pyarrow as pa
+import numpy as np
 import pytest
 
-from common.contract import apply_quality, parse_line
+from common import features
+from common.contract import Table, apply_quality, parse_line
 
 VALID = "2004-03-17 00:00:11.203233 51724 40 23.5556 32.4751 128.8 2.48502"
 
@@ -64,7 +65,7 @@ def mote(
     n: int,
     temperature: float | list[float],
     epochs: list[int] | None = None,
-) -> pa.Table:
+) -> Table:
     """n readings every 31 s from 2004-03-01 00:00 (under 2 full hours for n <= 232)."""
     start = datetime(2004, 3, 1)
     temps = (
@@ -72,21 +73,19 @@ def mote(
         if isinstance(temperature, int | float)
         else [float(t) for t in temperature]
     )
-    return pa.table(
-        {
-            "moteid": pa.array([moteid] * n, type=pa.int64()),
-            "epoch": pa.array(
-                epochs if epochs is not None else list(range(n)), type=pa.int64()
-            ),
-            "event_ts": pa.array(
-                [start + timedelta(seconds=31 * i) for i in range(n)],
-                type=pa.timestamp("us"),
-            ),
-            "temperature": pa.array(temps, type=pa.float64()),
-            "humidity": pa.array([40.0] * n, type=pa.float64()),
-            "voltage": pa.array([2.6] * n, type=pa.float64()),
-        }
-    )
+    return {
+        "moteid": np.full(n, moteid, dtype=np.int64),
+        "epoch": np.array(
+            epochs if epochs is not None else list(range(n)), dtype=np.int64
+        ),
+        "event_ts": np.array(
+            [start + timedelta(seconds=31 * i) for i in range(n)],
+            dtype="datetime64[us]",
+        ),
+        "temperature": np.array(temps, dtype=np.float64),
+        "humidity": np.full(n, 40.0, dtype=np.float64),
+        "voltage": np.full(n, 2.6, dtype=np.float64),
+    }
 
 
 def test_quality_rules_first_failing_rule_decides():
@@ -98,8 +97,10 @@ def test_quality_rules_first_failing_rule_decides():
     stuck = mote(2, 232, 20.0)
     sparse = mote(3, 5, [20.0, 20.5, 21.0, 21.5, 22.0])
 
-    judged = apply_quality(pa.concat_tables([healthy, stuck, sparse]))
-    rows = judged.to_pylist()
+    judged = apply_quality(features.concat_tables([healthy, stuck, sparse]))
+    n = features.nrows(judged)
+    cols = {k: features.to_py(v) for k, v in judged.items()}
+    rows = [{k: cols[k][i] for k in cols} for i in range(n)]
     by_mote = {m: [r for r in rows if r["moteid"] == m] for m in (1, 2, 3)}
 
     assert next(r["qc_reason"] for r in by_mote[1] if r["epoch"] == 100) == (

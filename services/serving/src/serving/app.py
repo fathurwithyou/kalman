@@ -3,13 +3,14 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-import pyarrow as pa
+import numpy as np
 from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel
 
 from common import features
 from common.config import settings
+from common.contract import Table
 from common.registry import ProductionModel, follow_production
 
 LATENCY = Histogram(
@@ -58,16 +59,34 @@ def predict(windows: list[Window]) -> list[dict]:
     m = model
     if m is None:
         raise HTTPException(503, "no production model loaded yet")
-    cols: dict[str, pa.Array] = {
-        "moteid": pa.array([w.moteid for w in windows], type=pa.int64()),
-        "window_start": pa.array(
-            [w.window_start for w in windows], type=pa.timestamp("us")
-        ),
+    f: Table = {
+        "moteid": np.array([w.moteid for w in windows], dtype=np.int64),
+        "window_start": np.array([w.window_start for w in windows], dtype=object),
     }
     for name in features.MODEL_FEATURES[1:]:
-        cols[name] = pa.array([w.values.get(name) for w in windows], type=pa.float64())
-    f = pa.table(cols)
+        f[name] = np.array(
+            [
+                np.nan if (v := w.values.get(name)) is None else float(v)
+                for w in windows
+            ],
+            dtype=np.float64,
+        )
     with LATENCY.time():
         scored = m.score(f)
-    columns = ["moteid", "window_start", "fault_score", "is_fault", "model_version"]
-    return scored.select(columns).to_pylist()
+    return [
+        {
+            "moteid": int(moteid),
+            "window_start": window_start,
+            "fault_score": float(score),
+            "is_fault": bool(flag),
+            "model_version": version,
+        }
+        for moteid, window_start, score, flag, version in zip(
+            features.to_py(scored["moteid"]),
+            features.to_py(scored["window_start"]),
+            features.to_py(scored["fault_score"]),
+            features.to_py(scored["is_fault"]),
+            features.to_py(scored["model_version"]),
+            strict=True,
+        )
+    ]

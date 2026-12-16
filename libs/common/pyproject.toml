@@ -6,7 +6,6 @@ dependencies = [
     "duckdb",
     "numpy",
     "psycopg[binary]",
-    "pyarrow",
     "pydantic-settings",
 ]
 

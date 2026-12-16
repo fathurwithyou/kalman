@@ -1,22 +1,21 @@
 from datetime import datetime, timedelta
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.compute as pc
 
 from common import features
+from common.contract import Table
 
 LOCS = features.load_mote_locs()
-LOC_MOTES = LOCS["moteid"].to_pylist()
-LOC_X = LOCS["x"].to_numpy(zero_copy_only=False)
-LOC_Y = LOCS["y"].to_numpy(zero_copy_only=False)
+LOC_MOTES = features.to_py(LOCS["moteid"])
+LOC_X = LOCS["x"]
+LOC_Y = LOCS["y"]
 
 
 def room(
     minutes: int = 30,
     offsets: dict[int, float] | None = None,
     silent: tuple[int, ...] = (),
-) -> pa.Table:
+) -> Table:
     """Every mote reading 20 C (+ its offset) and 40 % every 30 s."""
     start = datetime(2004, 3, 17)
     ts = [start + timedelta(seconds=30 * k) for k in range(minutes * 2)]
@@ -30,15 +29,13 @@ def room(
             ts_col.append(t)
             temp_col.append(t_val)
     n = len(mote_col)
-    return pa.table(
-        {
-            "moteid": pa.array(mote_col, type=pa.int64()),
-            "event_ts": pa.array(ts_col, type=pa.timestamp("us")),
-            "temperature": pa.array(temp_col, type=pa.float64()),
-            "humidity": pa.array([40.0] * n, type=pa.float64()),
-            "voltage": pa.array([2.6] * n, type=pa.float64()),
-        }
-    )
+    return {
+        "moteid": np.array(mote_col, dtype=np.int64),
+        "event_ts": np.array(ts_col, dtype="datetime64[us]"),
+        "temperature": np.array(temp_col, dtype=np.float64),
+        "humidity": np.full(n, 40.0, dtype=np.float64),
+        "voltage": np.full(n, 2.6, dtype=np.float64),
+    }
 
 
 def nearest(moteid: int) -> int:
@@ -47,9 +44,9 @@ def nearest(moteid: int) -> int:
     return int(LOC_MOTES[int(np.argsort(distance)[1])])
 
 
-def mean_by_mote(f: pa.Table, col: str) -> dict[int, float]:
+def mean_by_mote(f: Table, col: str) -> dict[int, float]:
     buckets: dict[int, list[float]] = {}
-    for m, v in zip(f["moteid"].to_pylist(), f[col].to_pylist(), strict=True):
+    for m, v in zip(features.to_py(f["moteid"]), features.to_py(f[col]), strict=True):
         if v is not None:
             buckets.setdefault(int(m), []).append(float(v))
     return {m: float(np.mean(vs)) for m, vs in buckets.items()}
@@ -57,41 +54,44 @@ def mean_by_mote(f: pa.Table, col: str) -> dict[int, float]:
 
 def test_one_window_per_mote_and_window():
     f = features.build(room(minutes=30), LOCS)
-    assert f.num_rows == LOCS.num_rows * 6
-    assert f.column_names == ["moteid", "window_start", *features.FEATURES]
-    assert all(n == 10 for n in f["n_readings"].to_pylist())
+    assert features.nrows(f) == features.nrows(LOCS) * 6
+    assert list(f.keys()) == ["moteid", "window_start", *features.FEATURES]
+    assert np.all(f["n_readings"] == 10)
 
 
 def test_point_in_time_later_data_never_changes_earlier_windows():
     r = room(minutes=30, offsets={12: 4.0})
-    cutoff = datetime(2004, 3, 17, 0, 15)
-    early = features.build(r.filter(pc.field("event_ts") < cutoff), LOCS)
+    cutoff = np.datetime64(datetime(2004, 3, 17, 0, 15), "us")
+    early = features.build(features.filter_table(r, r["event_ts"] < cutoff), LOCS)
     full = features.build(r, LOCS)
-    full_before = full.filter(pc.field("window_start") < cutoff)
-    assert early.column_names == full_before.column_names
-    assert early.num_rows == full_before.num_rows
-    for col in early.column_names:
-        if pa.types.is_floating(early.schema.field(col).type):
-            a = early[col].to_numpy(zero_copy_only=False)
-            b = full_before[col].to_numpy(zero_copy_only=False)
-            assert np.allclose(a, b, equal_nan=True)
+    full_before = features.filter_table(full, full["window_start"] < cutoff)
+    assert list(early.keys()) == list(full_before.keys())
+    assert features.nrows(early) == features.nrows(full_before)
+    for col in early:
+        if np.issubdtype(early[col].dtype, np.floating):
+            assert np.allclose(
+                features.to_float(early[col]),
+                features.to_float(full_before[col]),
+                equal_nan=True,
+            )
         else:
-            assert early[col].to_pylist() == full_before[col].to_pylist()
+            assert features.to_py(early[col]) == features.to_py(full_before[col])
 
 
 def test_temp_delta_needs_the_previous_window():
     r = room(minutes=15)
-    gap = r.filter(
-        (pc.field("event_ts") < datetime(2004, 3, 17, 0, 5))
-        | (pc.field("event_ts") >= datetime(2004, 3, 17, 0, 10))
+    gap = features.filter_table(
+        r,
+        (r["event_ts"] < np.datetime64(datetime(2004, 3, 17, 0, 5), "us"))
+        | (r["event_ts"] >= np.datetime64(datetime(2004, 3, 17, 0, 10), "us")),
     )
     f = features.build(gap, LOCS)
     by_key = {
         (int(m), w): d
         for m, w, d in zip(
-            f["moteid"].to_pylist(),
-            f["window_start"].to_pylist(),
-            f["temp_delta"].to_pylist(),
+            features.to_py(f["moteid"]),
+            features.to_py(f["window_start"]),
+            features.to_py(f["temp_delta"]),
             strict=True,
         )
     }
@@ -116,19 +116,13 @@ def test_warmer_room_keeps_the_same_neighbour_references():
     broken = [LOC_MOTES[int(j)] for j in np.argsort(dist2)[1:4]]
     r = room(offsets=dict.fromkeys(broken, 37.0))
     cool = features.build(r, LOCS)
-    warm_temp = pa.array(
-        r["temperature"].to_numpy(zero_copy_only=False) + 5.0, type=pa.float64()
-    )
-    warm = features.build(
-        r.set_column(r.schema.get_field_index("temperature"), "temperature", warm_temp),
-        LOCS,
-    )
+    warm = features.build({**r, "temperature": r["temperature"] + 5.0}, LOCS)
     assert np.allclose(
-        cool["temp_diff_nb"].to_numpy(zero_copy_only=False),
-        warm["temp_diff_nb"].to_numpy(zero_copy_only=False),
+        features.to_float(cool["temp_diff_nb"]),
+        features.to_float(warm["temp_diff_nb"]),
         equal_nan=True,
     )
-    mote12 = cool.filter(pc.field("moteid") == 12)["temp_diff_nb"].to_pylist()
+    mote12 = features.to_py(cool["temp_diff_nb"][cool["moteid"] == 12])
     assert all(v == 0.0 for v in mote12)
 
 
@@ -144,6 +138,6 @@ def test_silent_neighbour_is_skipped_not_counted_as_missing():
 def test_model_input_has_expected_shape_and_dtype():
     f = features.build(room(minutes=5), LOCS)
     x = features.model_input(f)
-    assert x.shape == (f.num_rows, len(features.MODEL_FEATURES))
+    assert x.shape == (features.nrows(f), len(features.MODEL_FEATURES))
     assert x.dtype == np.float64
     assert set(x[:, 0].astype(int)) == set(LOC_MOTES)
