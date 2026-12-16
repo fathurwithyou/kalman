@@ -95,7 +95,7 @@ spec:
       containers:
         - name: flows
           image: labsense-pipeline
-          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 4Gi}}
+          resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {memory: 2Gi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
@@ -331,7 +331,7 @@ spec:
       containers:
         - name: streamer
           image: labsense-streamer
-          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {memory: 384Mi}}
+          resources: {requests: {cpu: 100m, memory: 96Mi}, limits: {memory: 256Mi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
@@ -384,9 +384,8 @@ spec:
       containers:
         - name: chaos
           image: labsense-chaos
-          resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 4Gi}}
+          resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 2Gi}}
           envFrom:
             - configMapRef: {name: labsense-config}
             - secretRef: {name: labsense-secrets}
-          # idle until `make check` execs into it
           command: [sleep, infinity]

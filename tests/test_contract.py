@@ -1,4 +1,7 @@
-import pandas as pd
+from collections import Counter
+from datetime import datetime, timedelta
+
+import pyarrow as pa
 import pytest
 
 from common.contract import apply_quality, parse_line
@@ -56,41 +59,66 @@ def test_contract_violations_carry_their_rule(line, reason):
     assert (reading is None) == (reason is not None)
 
 
-def mote(moteid: int, n: int, temperature) -> pd.DataFrame:
+def mote(
+    moteid: int,
+    n: int,
+    temperature: float | list[float],
+    epochs: list[int] | None = None,
+) -> pa.Table:
     """n readings every 31 s from 2004-03-01 00:00 (under 2 full hours for n <= 232)."""
-    return pd.DataFrame(
+    start = datetime(2004, 3, 1)
+    temps = (
+        [float(temperature)] * n
+        if isinstance(temperature, int | float)
+        else [float(t) for t in temperature]
+    )
+    return pa.table(
         {
-            "moteid": moteid,
-            "epoch": range(n),
-            "event_ts": pd.date_range("2004-03-01", periods=n, freq="31s"),
-            "temperature": temperature,
-            "humidity": 40.0,
-            "voltage": 2.6,
+            "moteid": pa.array([moteid] * n, type=pa.int64()),
+            "epoch": pa.array(
+                epochs if epochs is not None else list(range(n)), type=pa.int64()
+            ),
+            "event_ts": pa.array(
+                [start + timedelta(seconds=31 * i) for i in range(n)],
+                type=pa.timestamp("us"),
+            ),
+            "temperature": pa.array(temps, type=pa.float64()),
+            "humidity": pa.array([40.0] * n, type=pa.float64()),
+            "voltage": pa.array([2.6] * n, type=pa.float64()),
         }
     )
 
 
 def test_quality_rules_first_failing_rule_decides():
-    healthy = mote(1, 232, [20 + 0.01 * i for i in range(232)])
-    healthy.loc[100, "temperature"] = 70.0
-    healthy.loc[150, "epoch"] = 149
+    healthy_temps = [20 + 0.01 * i for i in range(232)]
+    healthy_temps[100] = 70.0
+    healthy_epochs = list(range(232))
+    healthy_epochs[150] = 149
+    healthy = mote(1, 232, healthy_temps, healthy_epochs)
     stuck = mote(2, 232, 20.0)
     sparse = mote(3, 5, [20.0, 20.5, 21.0, 21.5, 22.0])
 
-    judged = apply_quality(pd.concat([healthy, stuck, sparse])).set_index(
-        ["moteid", "epoch"]
-    )
+    judged = apply_quality(pa.concat_tables([healthy, stuck, sparse]))
+    rows = judged.to_pylist()
+    by_mote = {m: [r for r in rows if r["moteid"] == m] for m in (1, 2, 3)}
 
-    assert judged.loc[(1, 100), "qc_reason"] == "R5_temperature_plausible"
-    assert judged.loc[(1, 101), "qc_reason"] == "R11_temperature_jump"
-    assert judged.loc[1, "qc_status"].value_counts().to_dict() == {
+    assert next(r["qc_reason"] for r in by_mote[1] if r["epoch"] == 100) == (
+        "R5_temperature_plausible"
+    )
+    assert next(r["qc_reason"] for r in by_mote[1] if r["epoch"] == 101) == (
+        "R11_temperature_jump"
+    )
+    assert dict(Counter(r["qc_status"] for r in by_mote[1])) == {
         "pass": 229,
         "quarantine": 2,
         "drop": 1,
     }
-    assert judged.loc[(1, 149), "qc_status"].tolist() == ["pass", "drop"]
-    assert set(judged.loc[2, "qc_reason"]) == {"R9_stuck_value"}
-    assert set(judged.loc[3, "qc_reason"]) == {"R10_hourly_completeness"}
+    assert [r["qc_status"] for r in by_mote[1] if r["epoch"] == 149] == [
+        "pass",
+        "drop",
+    ]
+    assert {r["qc_reason"] for r in by_mote[2]} == {"R9_stuck_value"}
+    assert {r["qc_reason"] for r in by_mote[3]} == {"R10_hourly_completeness"}
 
 
 def test_timestamp_with_utc_offset_is_rejected_not_raised():

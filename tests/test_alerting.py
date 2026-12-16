@@ -1,6 +1,6 @@
 from datetime import datetime
 
-import pandas as pd
+import pyarrow as pa
 
 from common import alerting, features
 from common.config import settings
@@ -13,7 +13,7 @@ def window(k: int) -> datetime:
     return T0 + k * features.WINDOW
 
 
-def scored(flags: dict[int, str]) -> pd.DataFrame:
+def scored(flags: dict[int, str]) -> pa.Table:
     """One row per character: F faulty, o healthy, space not scored."""
     rows = [
         (m, window(k), c == "F")
@@ -21,7 +21,13 @@ def scored(flags: dict[int, str]) -> pd.DataFrame:
         for k, c in enumerate(line)
         if c != " "
     ]
-    return pd.DataFrame(rows, columns=["moteid", "window_start", "is_fault"])
+    return pa.table(
+        {
+            "moteid": pa.array([r[0] for r in rows], type=pa.int64()),
+            "window_start": pa.array([r[1] for r in rows], type=pa.timestamp("us")),
+            "is_fault": pa.array([r[2] for r in rows], type=pa.bool_()),
+        }
+    )
 
 
 def test_streak_needs_adjacent_faulty_windows_of_one_mote():

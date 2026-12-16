@@ -1,10 +1,12 @@
 import json
-import warnings
+import math
 from datetime import datetime, timedelta
 
+import duckdb
 import numpy as np
-import pandas as pd
 import psycopg
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from common.config import settings
 from common.contract import PLAUSIBLE_TEMPERATURE
@@ -35,83 +37,185 @@ MODEL_FEATURES = [
 SERVING_STATUSES = ("pending", "pass", "quarantine")
 TRAINING_STATUSES = ("pass",)
 
+READINGS_SCHEMA = pa.schema(
+    [
+        ("msg_id", pa.string()),
+        ("moteid", pa.int64()),
+        ("event_ts", pa.timestamp("us")),
+        ("epoch", pa.int64()),
+        ("temperature", pa.float64()),
+        ("humidity", pa.float64()),
+        ("voltage", pa.float64()),
+    ]
+)
 
-def load_mote_locs() -> pd.DataFrame:
-    return pd.read_csv(
-        settings.data_dir / "mote_locs.txt",
-        sep=" ",
-        names=["moteid", "x", "y"],
-        index_col="moteid",
-    ).sort_index()
+FEATURES_SCHEMA = pa.schema(
+    [
+        ("moteid", pa.int64()),
+        ("window_start", pa.timestamp("us")),
+        ("temp_mean", pa.float64()),
+        ("temp_std", pa.float64()),
+        ("temp_range", pa.float64()),
+        ("hum_mean", pa.float64()),
+        ("volt_mean", pa.float64()),
+        ("n_readings", pa.int64()),
+        ("temp_delta", pa.float64()),
+        ("temp_diff_nb", pa.float64()),
+        ("hum_diff_nb", pa.float64()),
+    ]
+)
 
 
-def build(readings: pd.DataFrame, locs: pd.DataFrame) -> pd.DataFrame:
+def floor_dt(dt: datetime, step: timedelta) -> datetime:
+    """Floor a datetime to a multiple of `step` since the Unix epoch."""
+    epoch = datetime(1970, 1, 1, tzinfo=dt.tzinfo)
+    seconds = int(step.total_seconds())
+    floored = int((dt - epoch).total_seconds()) // seconds * seconds
+    return epoch + timedelta(seconds=floored)
+
+
+def load_mote_locs() -> pa.Table:
+    """Load mote coordinates sorted by moteid as a PyArrow table."""
+    path = str(settings.data_dir / "mote_locs.txt")
+    with duckdb.connect() as con:
+        return con.sql(
+            """
+            SELECT CAST(moteid AS BIGINT) AS moteid,
+                   CAST(x AS DOUBLE) AS x,
+                   CAST(y AS DOUBLE) AS y
+            FROM read_csv(
+                ?,
+                delim=' ',
+                header=false,
+                columns={'moteid': 'BIGINT', 'x': 'DOUBLE', 'y': 'DOUBLE'}
+            )
+            ORDER BY moteid
+            """,
+            params=[path],
+        ).to_arrow_table()
+
+
+def build(readings: pa.Table, locs: pa.Table) -> pa.Table:
     """One row per (moteid, window_start), from the given readings only.
 
     Callers choose the readings, so they control point-in-time correctness.
     """
-    r = readings.assign(window_start=readings["event_ts"].dt.floor(WINDOW))
-    f = (
-        r.groupby(["moteid", "window_start"])
-        .agg(
-            temp_mean=("temperature", "mean"),
-            temp_std=("temperature", "std"),
-            temp_min=("temperature", "min"),
-            temp_max=("temperature", "max"),
-            hum_mean=("humidity", "mean"),
-            volt_mean=("voltage", "mean"),
-            n_readings=("temperature", "size"),
-        )
-        .reset_index()
-    )
-    f["temp_std"] = f["temp_std"].fillna(0.0)
-    f["temp_range"] = f["temp_max"] - f["temp_min"]
+    if readings.num_rows == 0:
+        return FEATURES_SCHEMA.empty_table()
 
-    previous = f.groupby("moteid")[["window_start", "temp_mean"]].shift()
-    consecutive = previous["window_start"].eq(f["window_start"] - WINDOW)
-    f["temp_delta"] = (f["temp_mean"] - previous["temp_mean"]).where(consecutive)
-
-    plausible = f["temp_mean"].between(*PLAUSIBLE_TEMPERATURE)
-    room = (
-        f["temp_mean"].where(plausible).groupby(f["window_start"]).transform("median")
-    )
-    reference = plausible & (f["temp_mean"] - room).abs().le(MAX_NEIGHBOUR_SPREAD)
-    f["temp_diff_nb"] = f["temp_mean"] - _neighbour_median(
-        f, "temp_mean", reference, locs
-    )
-    f["hum_diff_nb"] = f["hum_mean"] - _neighbour_median(f, "hum_mean", reference, locs)
-    return f[["moteid", "window_start", *FEATURES]]
-
-
-def _neighbour_median(
-    f: pd.DataFrame, column: str, reference: pd.Series, locs: pd.DataFrame
-) -> pd.Series:
-    """Median of `column` over the K nearest motes with a `reference` value.
-
-    Silent (C06) and outlying motes are skipped for the next nearest one; the median
-    keeps one broken neighbour from dragging the others' features.
-    """
-    wide = (
-        f.assign(value=f[column].where(reference))
-        .pivot(index="window_start", columns="moteid", values="value")
-        .reindex(columns=locs.index)
-    )
-    values = wide.to_numpy()
-    xy = locs[["x", "y"]].to_numpy()
-    distance = np.linalg.norm(xy[:, None, :] - xy[None, :, :], axis=-1)
-    median = np.full_like(values, np.nan)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        for i in range(len(locs)):
-            nb = values[:, np.argsort(distance[i])[1:]]
-            present = ~np.isnan(nb)
-            nb = np.where(
-                present & (present.cumsum(axis=1) <= K_NEIGHBOURS), nb, np.nan
+    lo_temp, hi_temp = PLAUSIBLE_TEMPERATURE
+    window_mins = int(WINDOW.total_seconds() // 60)
+    with duckdb.connect() as con:
+        con.register("readings_in", readings)
+        con.register("locs_in", locs)
+        return con.sql(
+            f"""
+            WITH base AS (
+                SELECT
+                    CAST(moteid AS BIGINT) AS moteid,
+                    time_bucket(
+                        INTERVAL '{window_mins} minutes',
+                        CAST(event_ts AS TIMESTAMP)
+                    ) AS window_start,
+                    AVG(CAST(temperature AS DOUBLE)) AS temp_mean,
+                    COALESCE(STDDEV_SAMP(CAST(temperature AS DOUBLE)), 0.0) AS temp_std,
+                    MAX(CAST(temperature AS DOUBLE))
+                        - MIN(CAST(temperature AS DOUBLE)) AS temp_range,
+                    AVG(CAST(humidity AS DOUBLE)) AS hum_mean,
+                    AVG(CAST(voltage AS DOUBLE)) AS volt_mean,
+                    CAST(COUNT(*) AS BIGINT) AS n_readings
+                FROM readings_in
+                GROUP BY moteid, window_start
+            ),
+            with_delta AS (
+                SELECT
+                    *,
+                    CASE
+                        WHEN LAG(window_start) OVER (
+                            PARTITION BY moteid ORDER BY window_start
+                        ) = window_start - INTERVAL '{window_mins} minutes'
+                        THEN temp_mean - LAG(temp_mean) OVER (
+                            PARTITION BY moteid ORDER BY window_start
+                        )
+                        ELSE NULL
+                    END AS temp_delta
+                FROM base
+            ),
+            with_room AS (
+                SELECT
+                    *,
+                    (temp_mean BETWEEN {lo_temp} AND {hi_temp}) AS plausible,
+                    MEDIAN(
+                        CASE
+                            WHEN temp_mean BETWEEN {lo_temp} AND {hi_temp}
+                            THEN temp_mean
+                        END
+                    ) OVER (PARTITION BY window_start) AS room_median
+                FROM with_delta
+            ),
+            with_ref AS (
+                SELECT
+                    *,
+                    (
+                        plausible
+                        AND room_median IS NOT NULL
+                        AND ABS(temp_mean - room_median) <= {MAX_NEIGHBOUR_SPREAD}
+                    ) AS is_ref
+                FROM with_room
+            ),
+            pairs AS (
+                SELECT
+                    a.moteid,
+                    b.moteid AS nb_moteid,
+                    SQRT(POWER(a.x - b.x, 2) + POWER(a.y - b.y, 2)) AS dist
+                FROM locs_in a
+                JOIN locs_in b ON a.moteid <> b.moteid
+            ),
+            nb_ranked AS (
+                SELECT
+                    w.moteid,
+                    w.window_start,
+                    nb.temp_mean AS nb_temp,
+                    nb.hum_mean AS nb_hum,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY w.moteid, w.window_start
+                        ORDER BY p.dist, p.nb_moteid
+                    ) AS rk
+                FROM with_ref w
+                JOIN pairs p ON p.moteid = w.moteid
+                JOIN with_ref nb
+                  ON nb.window_start = w.window_start
+                 AND nb.moteid = p.nb_moteid
+                 AND nb.is_ref
+            ),
+            nb_medians AS (
+                SELECT
+                    moteid,
+                    window_start,
+                    MEDIAN(nb_temp) AS nb_temp_med,
+                    MEDIAN(nb_hum) AS nb_hum_med
+                FROM nb_ranked
+                WHERE rk <= {K_NEIGHBOURS}
+                GROUP BY moteid, window_start
             )
-            median[:, i] = np.nanmedian(nb, axis=1)
-    long = pd.DataFrame(median, index=wide.index, columns=wide.columns).reset_index()
-    long = long.melt(id_vars="window_start", var_name="moteid", value_name="nb")
-    return f[["window_start", "moteid"]].merge(long, how="left")["nb"].set_axis(f.index)
+            SELECT
+                w.moteid,
+                w.window_start,
+                w.temp_mean,
+                w.temp_std,
+                w.temp_range,
+                w.hum_mean,
+                w.volt_mean,
+                w.n_readings,
+                w.temp_delta,
+                w.temp_mean - nm.nb_temp_med AS temp_diff_nb,
+                w.hum_mean - nm.nb_hum_med AS hum_diff_nb
+            FROM with_ref w
+            LEFT JOIN nb_medians nm
+              ON nm.moteid = w.moteid AND nm.window_start = w.window_start
+            ORDER BY w.moteid, w.window_start
+            """
+        ).to_arrow_table()
 
 
 def load_readings(
@@ -120,7 +224,7 @@ def load_readings(
     end: datetime,
     statuses: tuple[str, ...],
     as_of: datetime | None = None,
-) -> pd.DataFrame:
+) -> pa.Table:
     """Readings with event_ts in [start, end) already ingested at `as_of`."""
     cur = conn.execute(
         """SELECT msg_id, moteid, event_ts, epoch, temperature, humidity, voltage
@@ -129,7 +233,14 @@ def load_readings(
              AND ingested_at <= coalesce(%s, now())""",
         (start, end, list(statuses), as_of),
     )
-    return pd.DataFrame(cur.fetchall(), columns=[c.name for c in cur.description or []])
+    rows = cur.fetchall()
+    if not rows:
+        return READINGS_SCHEMA.empty_table()
+    cols = list(zip(*rows, strict=True))
+    return pa.Table.from_arrays(
+        [pa.array(c, type=f.type) for c, f in zip(cols, READINGS_SCHEMA, strict=True)],
+        schema=READINGS_SCHEMA,
+    )
 
 
 def compute(
@@ -138,25 +249,39 @@ def compute(
     end: datetime,
     statuses: tuple[str, ...] = SERVING_STATUSES,
     as_of: datetime | None = None,
-) -> pd.DataFrame:
+) -> pa.Table:
     """Features for windows starting in [start, end).
 
     Reads one extra window back for temp_delta.
     """
     readings = load_readings(conn, start - WINDOW, end, statuses, as_of)
-    if readings.empty:
-        return pd.DataFrame(columns=["moteid", "window_start", *FEATURES])
+    if readings.num_rows == 0:
+        return FEATURES_SCHEMA.empty_table()
     f = build(readings, load_mote_locs())
-    return f[f["window_start"] >= start].reset_index(drop=True)
+    return f.filter(pc.field("window_start") >= start)
 
 
-def upsert(conn: psycopg.Connection, f: pd.DataFrame) -> None:
-    values = f[FEATURES].astype(object).where(f[FEATURES].notna(), None)
+def upsert(conn: psycopg.Connection, f: pa.Table) -> None:
+    if f.num_rows == 0:
+        return
+    moteids = f["moteid"].to_pylist()
+    windows = f["window_start"].to_pylist()
+    feat_cols = {name: f[name].to_pylist() for name in FEATURES}
     rows = [
-        (int(m), ts.to_pydatetime(), json.dumps(v))
-        for m, ts, v in zip(
-            f["moteid"], f["window_start"], values.to_dict("records"), strict=True
+        (
+            int(moteids[i]),
+            windows[i],
+            json.dumps(
+                {
+                    name: None
+                    if (v := feat_cols[name][i]) is None
+                    or (isinstance(v, float) and math.isnan(v))
+                    else v
+                    for name in FEATURES
+                }
+            ),
         )
+        for i in range(f.num_rows)
     ]
     with conn.cursor() as cur:
         cur.executemany(
@@ -167,8 +292,12 @@ def upsert(conn: psycopg.Connection, f: pd.DataFrame) -> None:
         )
 
 
-def model_input(f: pd.DataFrame) -> pd.DataFrame:
-    """MODEL_FEATURES with moteid as a fixed categorical, as models expect."""
-    x = f[MODEL_FEATURES].copy()
-    x["moteid"] = pd.Categorical(x["moteid"], categories=range(1, 55))
-    return x.astype({c: "float64" for c in MODEL_FEATURES if c != "moteid"})
+def model_input(f: pa.Table) -> np.ndarray:
+    """MODEL_FEATURES as a float64 matrix with moteid at column 0 (categorical)."""
+    if f.num_rows == 0:
+        return np.empty((0, len(MODEL_FEATURES)), dtype=np.float64)
+    cols = [
+        f[name].cast(pa.float64()).to_numpy(zero_copy_only=False)
+        for name in MODEL_FEATURES
+    ]
+    return np.column_stack(cols)

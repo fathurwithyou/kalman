@@ -28,6 +28,7 @@ async def validate() -> None:
     async def handle(msgs) -> None:
         received_at = datetime.now(UTC).isoformat()
         archive = []
+        publishes = []
         for msg in msgs:
             try:
                 envelope = json.loads(msg.data)
@@ -66,14 +67,18 @@ async def validate() -> None:
                     "reason": reason,
                     "line": envelope["line"],
                 }
-            await js.publish(
-                subject,
-                json.dumps(body).encode(),
-                headers={"Nats-Msg-Id": envelope["msg_id"]},
+            publishes.append(
+                js.publish(
+                    subject,
+                    json.dumps(body).encode(),
+                    headers={"Nats-Msg-Id": envelope["msg_id"]},
+                )
             )
             if reason:
                 DLQ_REASONS.labels(reason.split("=")[0]).inc()
-        ds.write_dataset(
+        await asyncio.gather(*publishes)
+        await asyncio.to_thread(
+            ds.write_dataset,
             pa.Table.from_pylist(archive),
             raw_path,
             filesystem=raw_fs,

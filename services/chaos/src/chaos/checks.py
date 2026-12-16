@@ -1,12 +1,13 @@
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import partial
 from typing import cast
 
 import httpx
 import numpy as np
-import pandas as pd
 import psycopg
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from mlflow import MlflowClient
@@ -33,12 +34,13 @@ COUNT_FEATURES = (
 )
 
 
-def span(t: pd.DataFrame) -> tuple[pd.Timestamp, pd.Timestamp]:
-    return t["event_ts"].min().floor(features.WINDOW), t["event_ts"].max()
+def span(t: pa.Table) -> tuple[datetime, datetime]:
+    ts = t["event_ts"].to_pylist()
+    return features.floor_dt(min(ts), features.WINDOW), max(ts)
 
 
 def alerts_in(
-    conn: psycopg.Connection, start: pd.Timestamp, end: pd.Timestamp
+    conn: psycopg.Connection, start: datetime, end: datetime
 ) -> tuple[list[tuple], set[int]]:
     """Alerts in [start, end + STREAK] on motes not already alerting before the case.
 
@@ -56,9 +58,7 @@ def alerts_in(
     return [(m, w) for m, w in rows if m not in before], before
 
 
-def evidence_span(
-    start: pd.Timestamp, end: pd.Timestamp
-) -> tuple[pd.Timestamp, pd.Timestamp]:
+def evidence_span(start: datetime, end: datetime) -> tuple[datetime, datetime]:
     """Event-time range [lo, hi) needed to re-judge every alert `alerts_in` returns."""
     return (
         start - alerting.STREAK - features.WINDOW,
@@ -66,14 +66,14 @@ def evidence_span(
     )
 
 
-def vanished(alerts: list[tuple], scored: pd.DataFrame) -> list[tuple]:
+def vanished(alerts: list[tuple], scored: pa.Table) -> list[tuple]:
     """The alerts whose fault streak does not exist in `scored`."""
     still = set(alerting.streak_ends(scored))
     return [alert for alert in alerts if alert not in still]
 
 
 def caused_by_case(
-    conn: psycopg.Connection, t: pd.DataFrame, alerts: list[tuple]
+    conn: psycopg.Connection, t: pa.Table, alerts: list[tuple]
 ) -> list[tuple]:
     """The alerts that vanish when injected readings get their originals back.
 
@@ -86,10 +86,28 @@ def caused_by_case(
     start, end = span(t)
     lo, hi = evidence_span(start, end)
     readings = features.load_readings(conn, lo, hi, features.SERVING_STATUSES)
-    originals = pd.DataFrame([r for r, _ in map(parse_line, t["original"]) if r])
-    untouched = pd.concat(
-        [readings[~readings["msg_id"].isin(t["msg_id"])], originals]
-    ).drop(columns="msg_id")
+    touched_ids = {m for m in t["msg_id"].to_pylist() if m is not None}
+    keep = pa.array(
+        [m not in touched_ids for m in readings["msg_id"].to_pylist()],
+        type=pa.bool_(),
+    )
+    cols = ["moteid", "event_ts", "epoch", "temperature", "humidity", "voltage"]
+    untouched_base = readings.filter(keep).select(cols)
+    orig_rows = [
+        r
+        for line in t["original"].to_pylist()
+        if line is not None
+        for r, _ in [parse_line(line)]
+        if r
+    ]
+    if orig_rows:
+        orig_schema = untouched_base.schema
+        originals = pa.Table.from_pylist(
+            [{c: r[c] for c in cols} for r in orig_rows], schema=orig_schema
+        )
+        untouched = pa.concat_tables([untouched_base, originals])
+    else:
+        untouched = untouched_base
     ((version,),) = conn.execute(MODEL_IN, (start, end + alerting.STREAK)).fetchall()
     scored = registry.ProductionModel.load(version).score(
         features.build(untouched, features.load_mote_locs())
@@ -99,7 +117,7 @@ def caused_by_case(
 
 def sensor_fault(
     conn: psycopg.Connection,
-    t: pd.DataFrame,
+    t: pa.Table,
     session: str,
     alert_within: timedelta | None,
 ) -> tuple[bool, str]:
@@ -108,7 +126,7 @@ def sensor_fault(
     With `alert_within`, a target must also alert that soon after the start.
     """
     start, end = span(t)
-    targets = set(t["moteid"])
+    targets = {int(m) for m in t["moteid"].to_pylist() if m is not None}
     rows, faulty_before = alerts_in(conn, start, end)
     hits = sorted(w for m, w in rows if m in targets)
     others = sorted({m for m, _ in rows if m not in targets})
@@ -132,23 +150,21 @@ def sensor_fault(
     return bool(targets) and in_time and not caused, detail
 
 
-def noisy_room(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
-) -> tuple[bool, str]:
+def noisy_room(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
     """C04: small noise on every sensor causes no fault alert."""
     start, end = span(t)
     alerts, faulty_before = alerts_in(conn, start, end)
     caused = caused_by_case(conn, t, alerts)
     detail = (
-        f"noisy_readings={len(t)} alerts={len(alerts)} "
+        f"noisy_readings={t.num_rows} alerts={len(alerts)} "
         f"caused_by_case={sorted({m for m, _ in caused})} "
         f"faulty_before={sorted(faulty_before)}"
     )
-    return not t.empty and not caused, detail
+    return t.num_rows > 0 and not caused, detail
 
 
 def room_change(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
+    conn: psycopg.Connection, t: pa.Table, session: str
 ) -> tuple[bool, str]:
     """C05: drift found, a retrained candidate gated, no alert from the room change."""
     start, end = span(t)
@@ -157,7 +173,7 @@ def room_change(
         (start,),
     )
     drifted = [feature for (feature,) in cur.fetchall()]
-    injected_at = t["logged_at"].min().timestamp() * 1000
+    injected_at = min(t["logged_at"].to_pylist()).timestamp() * 1000
     gated = [
         f"v{v.version}:{v.tags.get('status')}"
         for v in MlflowClient().search_model_versions(f"name='{settings.model_name}'")
@@ -174,21 +190,25 @@ def room_change(
 
 
 def silent_motes(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
+    conn: psycopg.Connection, t: pa.Table, session: str
 ) -> tuple[bool, str]:
     """C06: the silence alerts no neighbour; neighbour features skip silent motes."""
     start, end = span(t)
-    stopped = set(t["moteid"])
+    stopped = {int(m) for m in t["moteid"].to_pylist() if m is not None}
     locs = features.load_mote_locs()
+    mote_ids = locs["moteid"].to_numpy(zero_copy_only=False)
+    xs = locs["x"].to_numpy(zero_copy_only=False)
+    ys = locs["y"].to_numpy(zero_copy_only=False)
+    idx_by_mote = {int(m): i for i, m in enumerate(mote_ids)}
     neighbours = set()
     for mote in stopped:
-        distance = np.hypot(
-            *(locs[["x", "y"]] - locs.loc[mote, ["x", "y"]]).to_numpy().T
-        )
-        neighbours |= (
-            set(locs.index[np.argsort(distance)[1 : features.K_NEIGHBOURS + 1]])
-            - stopped
-        )
+        i = idx_by_mote[mote]
+        distance = np.hypot(xs - xs[i], ys - ys[i])
+        nearest = [
+            int(mote_ids[j])
+            for j in np.argsort(distance)[1 : features.K_NEIGHBOURS + 1]
+        ]
+        neighbours |= set(nearest) - stopped
     rows, faulty_before = alerts_in(conn, start, end)
     alerted = sorted({m for m, _ in rows} & neighbours)
     caused = sorted(
@@ -207,20 +227,25 @@ def silent_motes(
     return not caused, detail
 
 
-def corrupted(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
-) -> tuple[bool, str]:
+def corrupted(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
     """C07: every corrupted message is in the DLQ with a reason; ingest carried on."""
-    ids = t.loc[t["kind"].str.contains("corrupt"), "msg_id"].tolist()
+    ids = [
+        msg_id
+        for kind, msg_id in zip(
+            t["kind"].to_pylist(), t["msg_id"].to_pylist(), strict=True
+        )
+        if kind and "corrupt" in kind
+    ]
     reasons = dict(
         conn.execute(
             "SELECT msg_id, reason FROM dlq WHERE msg_id = ANY(%s)", (ids,)
         ).fetchall()
     )
+    max_logged = max(t["logged_at"].to_pylist())
     ((alive,),) = conn.execute(
-        "SELECT max(ingested_at) > %s FROM readings", (t["logged_at"].max(),)
+        "SELECT max(ingested_at) > %s FROM readings", (max_logged,)
     ).fetchall()
-    by_rule = pd.Series(reasons).str.split(":").str[0].value_counts().to_dict()
+    by_rule = dict(Counter(r.split(":")[0] for r in reasons.values()))
     passed = len(reasons) == len(ids) and all(reasons.values()) and bool(alive)
     return (
         passed,
@@ -229,22 +254,20 @@ def corrupted(
     )
 
 
-def duplicated(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
-) -> tuple[bool, str]:
+def duplicated(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
     """C08: re-sent messages carry new ids, so any in `readings` is a duplicate."""
-    ids = t["msg_id"].tolist()
+    ids = t["msg_id"].to_pylist()
     ((stored,),) = conn.execute(
         "SELECT count(*) FROM readings WHERE msg_id = ANY(%s)", (ids,)
     ).fetchall()
     return stored == 0, f"resent={len(ids)} stored_as_new_rows={stored}"
 
 
-def late(conn: psycopg.Connection, t: pd.DataFrame, session: str) -> tuple[bool, str]:
+def late(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
     """C09: late messages are stored and features equal a recompute on complete data."""
     start, end = span(t)
-    end = end.floor(features.WINDOW) + features.WINDOW
-    ids = t["msg_id"].tolist()
+    end = features.floor_dt(end, features.WINDOW) + features.WINDOW
+    ids = t["msg_id"].to_pylist()
     ((arrived,),) = conn.execute(
         STORED_IDS.format(match="= ANY(%(ids)s)"), {"ids": ids}
     ).fetchall()
@@ -262,34 +285,39 @@ def late(conn: psycopg.Connection, t: pd.DataFrame, session: str) -> tuple[bool,
            WHERE window_start >= %s AND window_start < %s""",
         (start, end),
     )
-    stored = pd.DataFrame(
-        [{"moteid": m, "window_start": w, **d} for m, w, d in cur.fetchall()]
-    )
-    fresh = features.compute(
-        conn,
-        start.to_pydatetime(),
-        cast(datetime, end.to_pydatetime()),
-    )
-    both = fresh.merge(
-        stored, on=["moteid", "window_start"], how="outer", suffixes=("", "_stored")
-    )
-    differing = sum(
-        ~np.isclose(
-            both[c].astype(float), both[f"{c}_stored"].astype(float), equal_nan=True
-        ).all()
-        for c in features.FEATURES
-    )
-    passed = arrived == len(ids) and len(stored) == len(fresh) and differing == 0
+    stored = {(int(m), w): d for m, w, d in cur.fetchall()}
+    fresh = features.compute(conn, start, end)
+    fresh_map = {
+        (int(row["moteid"]), row["window_start"]): row for row in fresh.to_pylist()
+    }
+    keys = set(stored) | set(fresh_map)
+    differing = 0
+    for c in features.FEATURES:
+        a = np.array(
+            [
+                np.nan if (v := fresh_map.get(k, {}).get(c)) is None else float(v)
+                for k in keys
+            ],
+            dtype=float,
+        )
+        b = np.array(
+            [
+                np.nan if (v := stored.get(k, {}).get(c)) is None else float(v)
+                for k in keys
+            ],
+            dtype=float,
+        )
+        if not np.isclose(a, b, equal_nan=True).all():
+            differing += 1
+    passed = arrived == len(ids) and len(stored) == fresh.num_rows and differing == 0
     detail = (
-        f"late={len(ids)} arrived={arrived} windows={len(stored)}/{len(fresh)} "
+        f"late={len(ids)} arrived={arrived} windows={len(stored)}/{fresh.num_rows} "
         f"differing_features={differing}"
     )
     return passed, detail
 
 
-def no_loss(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
-) -> tuple[bool, str]:
+def no_loss(conn: psycopg.Connection, t: pa.Table, session: str) -> tuple[bool, str]:
     """Baseline and C10: nothing lost and the system keeps up.
 
     Every sent message is in the raw archive, consumers have no lag, every window
@@ -327,7 +355,7 @@ def no_loss(
            WHERE p.key = 'processed_until' AND r.qc_status <> 'drop'
              AND r.event_ts >= %(from)s AND r.event_ts < p.value
            GROUP BY p.value""",
-        {"from": pd.Timestamp(first_ts).floor(features.WINDOW).to_pydatetime()},
+        {"from": features.floor_dt(first_ts, features.WINDOW)},
     ).fetchone() or (0, 0)
     served = httpx.get(f"{settings.serve_url}/healthz").is_success
     passed = archived == sent and lag == 0 and windows == featured and served
@@ -338,7 +366,7 @@ def no_loss(
 
 
 def failing_task(
-    conn: psycopg.Connection, t: pd.DataFrame, session: str
+    conn: psycopg.Connection, t: pa.Table, session: str
 ) -> tuple[bool, str]:
     """C11: a forced build_features failure notifies the webhook.
 
@@ -351,10 +379,10 @@ def failing_task(
         return False, "pipeline has not processed any range yet"
     (until,) = row
     window = {
-        "start": (until - pd.Timedelta(hours=1)).isoformat(),
+        "start": (until - timedelta(hours=1)).isoformat(),
         "end": until.isoformat(),
     }
-    bounds = (until - pd.Timedelta(hours=1), until)
+    bounds = (until - timedelta(hours=1), until)
     ((before,),) = conn.execute(COUNT_FEATURES, bounds).fetchall()
     failed = cast(
         FlowRun,

@@ -32,4 +32,4 @@ spec:
             - secretRef: {name: labsense-secrets}
           command: [python, -m, training]
           securityContext: {runAsNonRoot: true}
-          resources: {requests: {memory: 1Gi}, limits: {memory: 4Gi}}
+          resources: {requests: {memory: 512Mi}, limits: {memory: 2Gi}}

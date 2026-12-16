@@ -23,7 +23,6 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
-# editors: Pyrefly does not follow uv workspace members on its own
 [tool.pyrefly]
 search-path = [
     "libs/common/src",

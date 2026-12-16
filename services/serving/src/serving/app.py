@@ -3,11 +3,12 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-import pandas as pd
+import pyarrow as pa
 from fastapi import FastAPI, HTTPException, Response
 from prometheus_client import Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel
 
+from common import features
 from common.config import settings
 from common.registry import ProductionModel, follow_production
 
@@ -57,13 +58,16 @@ def predict(windows: list[Window]) -> list[dict]:
     m = model
     if m is None:
         raise HTTPException(503, "no production model loaded yet")
-    f = pd.DataFrame(
-        [
-            {"moteid": w.moteid, "window_start": w.window_start, **w.values}
-            for w in windows
-        ]
-    )
+    cols: dict[str, pa.Array] = {
+        "moteid": pa.array([w.moteid for w in windows], type=pa.int64()),
+        "window_start": pa.array(
+            [w.window_start for w in windows], type=pa.timestamp("us")
+        ),
+    }
+    for name in features.MODEL_FEATURES[1:]:
+        cols[name] = pa.array([w.values.get(name) for w in windows], type=pa.float64())
+    f = pa.table(cols)
     with LATENCY.time():
         scored = m.score(f)
     columns = ["moteid", "window_start", "fault_score", "is_fault", "model_version"]
-    return scored[columns].astype(object).to_dict("records")
+    return scored.select(columns).to_pylist()

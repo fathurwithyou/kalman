@@ -1,4 +1,3 @@
-# MLflow server only; each service has its own Dockerfile under services/.
 FROM python:3.14.10-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0

@@ -1,9 +1,10 @@
+from collections import Counter
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 import httpx
-import pandas as pd
 import psycopg
+import pyarrow.compute as pc
 from prefect import flow, task
 
 from common import features, sharding
@@ -14,6 +15,7 @@ from training.train import retrain
 
 QC_LOOKBACK = timedelta(hours=1)
 ALL_STATUSES = ("pending", "pass", "quarantine", "drop")
+HOUR = timedelta(hours=1)
 
 
 def notify(flow, flow_run, state) -> None:
@@ -37,7 +39,8 @@ def quality_gate(start: datetime, end: datetime) -> dict:
         judged = apply_quality(
             features.load_readings(conn, start - QC_LOOKBACK, end, ALL_STATUSES)
         )
-        judged = judged[judged["event_ts"] >= start]
+        judged = judged.filter(pc.field("event_ts") >= start)
+        statuses = judged["qc_status"].to_pylist()
         with conn.cursor() as cur:
             cur.execute(
                 """CREATE TEMP TABLE qc (
@@ -46,16 +49,20 @@ def quality_gate(start: datetime, end: datetime) -> dict:
                    )"""
             )
             with cur.copy("COPY qc FROM STDIN") as copy:
-                for row in judged[
-                    ["moteid", "event_ts", "qc_status", "qc_reason"]
-                ].itertuples(index=False):
+                for row in zip(
+                    judged["moteid"].to_pylist(),
+                    judged["event_ts"].to_pylist(),
+                    statuses,
+                    judged["qc_reason"].to_pylist(),
+                    strict=True,
+                ):
                     copy.write_row(row)
             cur.execute(
                 """UPDATE readings r
                    SET qc_status = qc.qc_status, qc_reason = qc.qc_reason
                    FROM qc WHERE r.moteid = qc.moteid AND r.event_ts = qc.event_ts"""
             )
-    return judged["qc_status"].value_counts().to_dict()
+    return dict(Counter(statuses))
 
 
 @task(retries=2, retry_delay_seconds=5)
@@ -64,7 +71,7 @@ def build_features(start: datetime, end: datetime) -> int:
     with psycopg.connect() as conn:
         f = features.compute(conn, start, end)
         features.upsert(conn, f)
-    return len(f)
+    return f.num_rows
 
 
 @task
@@ -89,13 +96,9 @@ def pipeline(
     if newest is None:
         return {"skipped": "no readings yet"}
     scheduled = start is None and end is None
-    start = (
-        start
-        or state.get("processed_until")
-        or cast(datetime, pd.Timestamp(oldest).floor("h").to_pydatetime())
-    )
-    closed = pd.Timestamp(newest - settings.lateness).floor("h").to_pydatetime()
-    end = end or cast(datetime, closed)
+    start = start or state.get("processed_until") or features.floor_dt(oldest, HOUR)
+    closed = features.floor_dt(newest - settings.lateness, HOUR)
+    end = end or closed
     if end <= start:
         return {"skipped": f"no closed hour after {start}"}
 

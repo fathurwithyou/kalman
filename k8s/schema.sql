@@ -33,6 +33,7 @@ CREATE TABLE features (
     computed_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (moteid, window_start)
 );
+CREATE INDEX ON features (window_start);
 
 CREATE TABLE predictions (
     moteid        smallint    NOT NULL,
@@ -43,6 +44,7 @@ CREATE TABLE predictions (
     scored_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (moteid, window_start)
 );
+CREATE INDEX ON predictions (window_start);
 
 CREATE TABLE alerts (
     moteid       smallint    NOT NULL,
@@ -53,6 +55,7 @@ CREATE TABLE alerts (
     created_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (moteid, window_start)
 );
+CREATE INDEX ON alerts (window_start) WHERE NOT delivered;
 
 CREATE TABLE drift_reports (
     run_at      timestamptz NOT NULL DEFAULT now(),

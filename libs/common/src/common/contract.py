@@ -1,9 +1,9 @@
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, cast
+from typing import Literal
 
-import pandas as pd
+import duckdb
+import pyarrow as pa
 
 FIELDS = (
     "date",
@@ -33,13 +33,6 @@ class Rule:
     id: str
     decision: Literal["drop", "quarantine"]
     description: str
-    check: Callable[[pd.DataFrame], pd.Series] | None = None
-
-
-def _stuck_for(df: pd.DataFrame) -> pd.Series:
-    """How long each reading's temperature has stayed unchanged on its mote."""
-    run = df.groupby("moteid")["temperature"].diff().ne(0).cumsum()
-    return df.groupby(run)["event_ts"].transform(lambda ts: ts.max() - ts.min())
 
 
 RULES = [
@@ -59,53 +52,37 @@ RULES = [
         "R8_duplicate_epoch",
         "drop",
         "same mote and epoch already stored under another timestamp",
-        lambda d: d.duplicated(["moteid", "epoch"], keep="first"),
     ),
     Rule(
         "R5_temperature_plausible",
         "quarantine",
         "temperature outside [-10, 60] C",
-        lambda d: ~d["temperature"].between(*PLAUSIBLE_TEMPERATURE),
     ),
     Rule(
         "R6_humidity_plausible",
         "quarantine",
         "humidity outside [0, 100] %",
-        lambda d: ~d["humidity"].between(0, 100),
     ),
     Rule(
         "R7_voltage_plausible",
         "quarantine",
         "voltage below 2.4 V: battery dying; "
         "every reading above 60 C in the data happens there",
-        lambda d: d["voltage"].lt(LOW_VOLTAGE),
     ),
     Rule(
         "R9_stuck_value",
         "quarantine",
         "temperature unchanged for 30 min or more",
-        lambda d: _stuck_for(d).ge(pd.Timedelta(minutes=30)),
     ),
     Rule(
         "R10_hourly_completeness",
         "quarantine",
         "sensor-hour holds under 20% of the ~116 expected readings",
-        lambda d: (
-            d.groupby(["moteid", d["event_ts"].dt.floor("h")])["event_ts"].transform(
-                "size"
-            )
-            < 0.2 * EXPECTED_PER_HOUR
-        ),
     ),
     Rule(
         "R11_temperature_jump",
         "quarantine",
         "temperature jumps more than 10 C within 2 min",
-        lambda d: cast(
-            pd.Series,
-            d.groupby("moteid")["temperature"].diff().abs().gt(10)
-            & d.groupby("moteid")["event_ts"].diff().le(pd.Timedelta(minutes=2)),
-        ),
     ),
 ]
 
@@ -151,16 +128,99 @@ def parse_line(line: str) -> tuple[dict | None, str | None]:
     return reading, None
 
 
-def apply_quality(readings: pd.DataFrame) -> pd.DataFrame:
-    """Readings with qc_status / qc_reason from the ordered RULES.
+def apply_quality(readings: pa.Table) -> pa.Table:
+    """Readings with qc_status / qc_reason from the ordered RULES using DuckDB.
 
     Pass at least one hour before the judged range: run- and hour-based rules need it.
     """
-    df = readings.sort_values(["moteid", "event_ts"]).reset_index(drop=True)
-    df["qc_status"], df["qc_reason"] = "pass", None
-    for rule in RULES:
-        if rule.check is None:
-            continue
-        hit = rule.check(df) & df["qc_status"].eq("pass")
-        df.loc[hit, ["qc_status", "qc_reason"]] = [rule.decision, rule.id]
-    return df
+    drop_existing = [
+        c for c in ("qc_status", "qc_reason") if c in readings.column_names
+    ]
+    clean_input = readings.drop_columns(drop_existing) if drop_existing else readings
+    if clean_input.num_rows == 0:
+        return clean_input.append_column(
+            "qc_status", pa.array([], type=pa.string())
+        ).append_column("qc_reason", pa.array([], type=pa.string()))
+
+    min_hourly = 0.2 * EXPECTED_PER_HOUR
+    lo_temp, hi_temp = PLAUSIBLE_TEMPERATURE
+    with duckdb.connect() as con:
+        con.register("readings_in", clean_input)
+        return con.sql(
+            f"""
+            WITH ordered AS (
+                SELECT
+                    *,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY moteid, epoch ORDER BY event_ts
+                    ) AS _epoch_rn,
+                    LAG(temperature) OVER (
+                        PARTITION BY moteid ORDER BY event_ts
+                    ) AS _prev_temp,
+                    LAG(event_ts) OVER (
+                        PARTITION BY moteid ORDER BY event_ts
+                    ) AS _prev_ts,
+                    COUNT(*) OVER (
+                        PARTITION BY moteid, date_trunc('hour', event_ts)
+                    ) AS _hour_cnt
+                FROM readings_in
+            ),
+            runs AS (
+                SELECT
+                    *,
+                    SUM(
+                        CASE
+                            WHEN _prev_temp IS NULL OR temperature <> _prev_temp
+                            THEN 1 ELSE 0
+                        END
+                    ) OVER (
+                        PARTITION BY moteid ORDER BY event_ts
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                    ) AS _run_id
+                FROM ordered
+            ),
+            checked AS (
+                SELECT
+                    *,
+                    MAX(event_ts) OVER (PARTITION BY moteid, _run_id)
+                        - MIN(event_ts) OVER (PARTITION BY moteid, _run_id)
+                        AS _stuck_dur
+                FROM runs
+            ),
+            judged AS (
+                SELECT
+                    * EXCLUDE (
+                        _epoch_rn, _prev_temp, _prev_ts, _hour_cnt, _run_id, _stuck_dur
+                    ),
+                    CASE
+                        WHEN _epoch_rn > 1 THEN 'drop'
+                        WHEN NOT (temperature BETWEEN {lo_temp} AND {hi_temp})
+                            THEN 'quarantine'
+                        WHEN NOT (humidity BETWEEN 0.0 AND 100.0) THEN 'quarantine'
+                        WHEN voltage < {LOW_VOLTAGE} THEN 'quarantine'
+                        WHEN _stuck_dur >= INTERVAL '30 minutes' THEN 'quarantine'
+                        WHEN _hour_cnt < {min_hourly} THEN 'quarantine'
+                        WHEN ABS(temperature - _prev_temp) > 10.0
+                             AND (event_ts - _prev_ts) <= INTERVAL '2 minutes'
+                            THEN 'quarantine'
+                        ELSE 'pass'
+                    END AS qc_status,
+                    CASE
+                        WHEN _epoch_rn > 1 THEN 'R8_duplicate_epoch'
+                        WHEN NOT (temperature BETWEEN {lo_temp} AND {hi_temp})
+                            THEN 'R5_temperature_plausible'
+                        WHEN NOT (humidity BETWEEN 0.0 AND 100.0)
+                            THEN 'R6_humidity_plausible'
+                        WHEN voltage < {LOW_VOLTAGE} THEN 'R7_voltage_plausible'
+                        WHEN _stuck_dur >= INTERVAL '30 minutes' THEN 'R9_stuck_value'
+                        WHEN _hour_cnt < {min_hourly} THEN 'R10_hourly_completeness'
+                        WHEN ABS(temperature - _prev_temp) > 10.0
+                             AND (event_ts - _prev_ts) <= INTERVAL '2 minutes'
+                            THEN 'R11_temperature_jump'
+                        ELSE NULL
+                    END AS qc_reason
+                FROM checked
+            )
+            SELECT * FROM judged ORDER BY moteid, event_ts
+            """
+        ).to_arrow_table()

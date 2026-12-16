@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import mlflow.artifacts
 import mlflow.sklearn
-import pandas as pd
+import pyarrow as pa
 from mlflow import MlflowClient
 from mlflow.entities import Run
 from mlflow.exceptions import MlflowException
@@ -77,12 +77,23 @@ class ProductionModel:
             ),
         )
 
-    def score(self, f: pd.DataFrame) -> pd.DataFrame:
+    def score(self, f: pa.Table) -> pa.Table:
+        if f.num_rows == 0:
+            return (
+                f.append_column("fault_score", pa.array([], type=pa.float64()))
+                .append_column("is_fault", pa.array([], type=pa.bool_()))
+                .append_column("model_version", pa.array([], type=pa.string()))
+            )
         fault_score = self.estimator.predict_proba(features.model_input(f))[:, 1]
-        return f.assign(
-            fault_score=fault_score,
-            is_fault=fault_score >= self.threshold,
-            model_version=self.version,
+        return (
+            f.append_column("fault_score", pa.array(fault_score, type=pa.float64()))
+            .append_column(
+                "is_fault", pa.array(fault_score >= self.threshold, type=pa.bool_())
+            )
+            .append_column(
+                "model_version",
+                pa.array([self.version] * f.num_rows, type=pa.string()),
+            )
         )
 
 

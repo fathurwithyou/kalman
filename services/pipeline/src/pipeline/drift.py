@@ -2,7 +2,6 @@ from datetime import datetime
 
 import mlflow.artifacts
 import numpy as np
-import pandas as pd
 import psycopg
 from mlflow import MlflowClient
 from prefect import task
@@ -31,14 +30,14 @@ def check_drift(end: datetime) -> bool:
             "SELECT data FROM features WHERE window_start >= %s AND window_start < %s",
             (start, end),
         ).fetchall()
-        current = pd.DataFrame([data for (data,) in rows])
-        if len(current) < settings.drift_min_windows:
+        if len(rows) < settings.drift_min_windows:
             return False
+        dicts = [data for (data,) in rows]
         report = []
         for name in features.FEATURES:
-            ref, cur = (
-                np.asarray(reference[name], dtype=float),
-                current[name].dropna().to_numpy(dtype=float),
+            ref = np.asarray(reference[name], dtype=float)
+            cur = np.asarray(
+                [d[name] for d in dicts if d.get(name) is not None], dtype=float
             )
             edges = np.unique(np.quantile(ref, np.linspace(0, 1, 11)))
             shares = [

@@ -7,9 +7,9 @@ dependencies = [
     "httpx",
     "mlflow-skinny",
     "numpy",
-    "pandas",
     "prefect-client>=3.9.6,<3.10",
     "psycopg[binary]",
+    "pyarrow",
     "scipy",
     "training",
 ]
