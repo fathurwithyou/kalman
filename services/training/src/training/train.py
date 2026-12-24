@@ -153,7 +153,9 @@ def _reference_sample(clean: Table) -> dict[str, list[float]]:
     return ref
 
 
-def train_and_register(readings: Table, source: str) -> str:
+def train_and_register(
+    readings: Table, source: str, as_of: datetime | None = None
+) -> str:
     """Train on passed readings, tune on val, score canary, register a candidate."""
     locs = features.load_mote_locs()
     passed = features.filter_table(readings, readings["qc_status"] == "pass")
@@ -197,6 +199,7 @@ def train_and_register(readings: Table, source: str) -> str:
                 **PARAMS,
                 "threshold": threshold,
                 "source": source,
+                "as_of": as_of.isoformat() if as_of else None,
                 "features": features.MODEL_FEATURES,
                 "train_windows": train_windows,
                 "data_version": data_version,
@@ -239,8 +242,9 @@ def retrain(end: datetime) -> tuple[str, bool]:
     """
     span = timedelta(days=settings.retrain_days)
     with psycopg.connect() as conn:
+        ((as_of,),) = conn.execute("SELECT now()").fetchall()
         recent = features.load_readings(
-            conn, end - span, end, features.TRAINING_STATUSES
+            conn, end - span, end, features.TRAINING_STATUSES, as_of
         )
         flagged = set(
             conn.execute(
@@ -289,5 +293,5 @@ def retrain(end: datetime) -> tuple[str, bool]:
     }
     history_aligned = {c: history[c] for c in TRAINING_COLS}
     readings = features.concat_tables([history_aligned, recent_aligned])
-    version = train_and_register(readings, source=f"retrain@{end:%Y-%m-%dT%H:%M}")
+    version = train_and_register(readings, f"retrain@{end:%Y-%m-%dT%H:%M}", as_of)
     return version, registry.gate(version)

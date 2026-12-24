@@ -12,7 +12,7 @@ HOUR_US = 3_600 * 1_000_000
 
 
 def labelled_windows(
-    readings: Table, seed: int, locs: Table
+    readings: Table, seed: int, locs: Table, per_day: float | None = None
 ) -> tuple[Table, np.ndarray]:
     """Inject synthetic faults and room changes, then build window features and labels.
 
@@ -28,8 +28,11 @@ def labelled_windows(
     first = int(event_ts_us.min())
     last = int(event_ts_us.max()) - 6 * HOUR_US
     faulty = np.zeros(n, dtype=bool)
+    events = settings.fault_events
+    if per_day is not None:  # offline evaluation: scale with the hours that hold data
+        events = max(1, round(len(np.unique(event_ts_us // HOUR_US)) / 24 * per_day))
 
-    for kind in rng.choice(INJECTIONS, size=settings.fault_events):
+    for kind in rng.choice(INJECTIONS, size=events):
         start = int(first + (last - first) * rng.random())
         duration = int(rng.uniform(1, 6) * HOUR_US)
         span = (event_ts_us >= start) & (event_ts_us <= start + duration)
