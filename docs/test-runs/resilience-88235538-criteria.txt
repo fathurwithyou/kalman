@@ -1,0 +1,3 @@
+sent=33434 archived=33434 missing_from_store=0 explained_as_natural_duplicates=0 out_of_order=0 alerts_closer_than_1h=0 webhook_alerts=332 distinct=332 advisory_locks_held=19
+sessions_created=1
+terraform_plan_exit=0 (0 = no diff)

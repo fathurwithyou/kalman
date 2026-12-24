@@ -1,0 +1,141 @@
+\section{Arsitektur Sistem}
+\label{sec:arsitektur}
+
+LabSense terdiri atas delapan proses aplikasi dan tujuh layanan pendukung. Proses aplikasinya adalah \textit{streamer}, \textit{validator}, \textit{loader}, \textit{flow} Prefect, \textit{scorer}, API prediksi (\textit{serve}), \textit{webhook}, dan \textit{Job} inisialisasi. Layanan pendukungnya adalah NATS, PostgreSQL, SeaweedFS, MLflow, server Prefect, Prometheus, dan Grafana. Semuanya berjalan di klaster Kubernetes lokal k3d yang dibuat dengan Terraform. Bagian ini membahas alur data, pemeriksaan kualitas data, penilaian sampai \textit{alert}, orkestrasi, dan penskalaan, lalu merangkum pilihan teknologi.
+
+\subsection{Komponen dan alur data}
+
+Gambar~\ref{fig:arsitektur} menunjukkan alur data dari \textit{streamer} sampai \textit{alert}.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/architecture.tex}}
+\caption[Alur data LabSense dari \textit{streamer} sampai \textit{alert}]{\textbf{Alur data LabSense dari \textit{streamer} sampai \textit{alert}.} Panah putus-putus merah adalah notifikasi kegagalan \textit{flow}. Prometheus mengambil metrik dari \textit{validator}, \textit{loader}, \textit{scorer}, API prediksi, dan NATS.}
+\label{fig:arsitektur}
+\end{figure}
+
+Satu bacaan sensor melewati lima langkah berikut.
+\begin{enumerate}
+  \item \textit{Streamer} membaca satu baris data, menunggu sesuai jeda aslinya dibagi 60, lalu mengirimnya ke NATS JetStream. Baris itu dibungkus dalam amplop JSON yang berisi ID pesan, waktu kirim, dan baris aslinya. Dengan begitu, waktu kejadian tetap terpisah dari waktu kirim.
+  \item \textit{Validator} mengambil pesan dari \textit{stream} RAW per kelompok, paling banyak 500 pesan atau 2 detik. Setiap kelompok disimpan apa adanya sebagai satu berkas Parquet di SeaweedFS, dipartisi menurut tanggal dan jam kejadian. Setelah itu, setiap pesan diperiksa terhadap kontrak data. Pesan yang sah dikirim ke \textit{stream} CLEAN, sedangkan pesan yang melanggar dikirim ke DLQ beserta kode alasannya.
+  \item \textit{Loader} menyimpan isi CLEAN ke tabel bacaan dan isi DLQ ke tabel DLQ di PostgreSQL.
+  \item \textit{Flow} Prefect berjalan setiap 1 menit. \textit{Flow} ini menjalankan \textit{quality gate}, menghitung fitur jendela 5 menit, memeriksa \textit{drift}, lalu melatih ulang model jika \textit{drift} terdeteksi.
+  \item \textit{Scorer} menilai setiap jendela yang sudah tertutup dengan model \textit{production}, menyimpan hasilnya, lalu mengirim \textit{alert} ke \textit{webhook} jika aturan \textit{alert} terpenuhi.
+\end{enumerate}
+
+\subsection{Kontrak data dan \textit{quality gate}}
+
+Data mentah melewati dua lapis pemeriksaan (Tabel~\ref{tab:aturan}). Lapis pertama adalah kontrak data di \textit{validator}. Pesan yang melanggar kontrak tidak pernah masuk tabel bacaan dan langsung dikirim ke \textit{dead-letter queue} (DLQ). Lapis kedua adalah \textit{quality gate} di \textit{flow} Prefect. Lapis ini memberi status \code{pass}, \code{quarantine}, atau \code{drop} pada setiap bacaan yang sudah tersimpan.
+
+\begin{table}[htbp]
+\centering
+\caption[Sebelas aturan kontrak dan \textit{quality gate}]{\textbf{Sebelas aturan kontrak dan \textit{quality gate}.} R1--R4 diperiksa \textit{validator}, sedangkan aturan lain diperiksa \textit{quality gate} menurut urutan baris. Karena itu, R8 ditulis sebelum R5. Bacaan mengikuti keputusan aturan pertama yang dilanggarnya.}
+\label{tab:aturan}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}L{0.9cm}L{2.1cm}Y@{}}
+\toprule
+\textbf{Aturan} & \textbf{Keputusan} & \textbf{Kondisi}\\
+\midrule
+R1 & \code{drop} (DLQ) & Jumlah kolom salah atau kolom wajib kosong.\\
+R2 & \code{drop} (DLQ) & \code{moteid} di luar 1--54.\\
+R3 & \code{drop} (DLQ) & Waktu tidak dapat dibaca atau di luar periode data.\\
+R4 & \code{drop} (DLQ) & Nilai bukan angka atau di luar rentang perangkat keras sensor.\\
+R8 & \code{drop} & \textit{Epoch} yang sama untuk \textit{mote} yang sama sudah tersimpan dengan waktu berbeda.\\
+R5 & \code{quarantine} & Suhu di luar $[-10, 60]$~°C.\\
+R6 & \code{quarantine} & Kelembapan di luar $[0, 100]$\%.\\
+R7 & \code{quarantine} & Tegangan di bawah 2,4~V (baterai hampir habis).\\
+R9 & \code{quarantine} & Nilai suhu tidak berubah selama 30 menit atau lebih.\\
+R10 & \code{quarantine} & Kelengkapan bacaan per jam di bawah 20\%.\\
+R11 & \code{quarantine} & Suhu melonjak lebih dari 10~°C dalam 2 menit.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Setiap status punya kegunaan yang berbeda. Hanya bacaan \code{pass} yang dipakai untuk melatih model. Bacaan \code{quarantine} tetap dinilai model karena kerusakan sensor justru sering muncul di sana. Bacaan \code{drop} tidak dipakai sama sekali.
+
+Ambang setiap aturan ditulis langsung di kode, bukan di konfigurasi. Alasannya, ambang menentukan data mana yang boleh melatih model sehingga setiap perubahan ambang harus melewati tinjauan kode.
+
+\subsection{Penilaian dan \textit{alert}}
+
+Penilaian dilakukan oleh dua proses yang berbeda tugas.
+\begin{itemize}
+  \item \textbf{\textit{Scorer}} menilai semua sensor pada setiap jendela yang sudah tertutup. Hasilnya, yaitu \code{fault_score} dan \code{is_fault}, disimpan di tabel prediksi, lalu aturan \textit{alert} dijalankan. Setiap replika hanya menilai sensor pada partisi miliknya.
+  \item \textbf{API prediksi} (FastAPI) menerima fitur melalui \code{POST /predict} dan mengembalikan \code{fault_score} serta \code{is_fault}. API ini tidak menyimpan \textit{state} sehingga jumlah replikanya dapat diatur otomatis menurut beban.
+\end{itemize}
+
+Kedua proses memeriksa \textit{registry} MLflow setiap 10 detik. Jika versi di balik \textit{alias} \code{production} berubah, model baru langsung dimuat. Akibatnya, promosi dan \textit{rollback} langsung terpakai tanpa memulai ulang \textit{pod}.
+
+Sebuah jendela baru dinilai setelah \textit{watermark} melewatinya. \textit{Watermark} dihitung dari partisi yang paling tertinggal. Setiap partisi punya waktu kejadian terbaru. \textit{Watermark} adalah yang paling awal di antara waktu itu, dikurangi 10 menit data. Misalnya, jika partisi A sudah sampai pukul 10.30 dan partisi B baru pukul 10.20, \textit{watermark}-nya pukul 10.10. Cara ini dipakai karena setiap partisi bisa tersimpan dengan kecepatan berbeda. Jika \textit{watermark} diambil dari partisi tercepat, sebuah jendela bisa dinilai sebelum bacaan dari partisi yang lambat masuk. Partisi yang tidak menerima data selama 30 menit tidak ikut dihitung agar sensor yang mati tidak menahan seluruh penilaian. Jeda 10 menit memberi waktu bagi pesan terlambat untuk masuk ke jendelanya.
+
+Satu jendela rusak belum cukup untuk mengirim \textit{alert} karena lonjakan sesaat bisa membuat satu jendela tampak rusak. \textit{Alert} dikirim jika satu sensor rusak pada 3 jendela berturut-turut (15 menit data). Setelah itu, sensor yang sama tidak mengirim \textit{alert} lagi selama 1 jam data. Kedua batas ini diukur dalam waktu data, bukan waktu nyata. Pada kecepatan 60$\times$, 15 menit data hanya 15 detik waktu nyata. Jika memakai waktu nyata, arti ``3 jendela berturut-turut'' akan berubah setiap kali kecepatan \textit{streamer} diubah, misalnya menjadi 600$\times$ pada uji lonjakan.
+
+\textit{Alert} disimpan dulu di basis data, lalu dikirim ke \textit{webhook}. Jika \textit{webhook} gagal dihubungi, \textit{alert} dikirim ulang pada putaran berikutnya. Pasangan \code{moteid} dan waktu jendela bersifat unik sehingga tidak ada \textit{alert} ganda. Selain itu, setiap \textit{alert} dikunci selama dikirim agar dua proses tidak mengirimkannya bersamaan. Isi \textit{alert} memuat \code{moteid}, koordinat sensor, waktu jendela, \code{fault_score}, versi model, dan fitur yang menyimpang minimal 3 simpangan baku dari statistik data latih. Contoh \textit{alert} ada di Lampiran~\ref{app:alert}.
+
+\textit{Scorer}, API prediksi, \textit{validator}, dan \textit{loader} menyediakan metrik untuk Prometheus. Metrik itu mencakup jumlah jendela yang dinilai, jendela rusak per sensor, latensi inferensi, versi model, jumlah \textit{alert}, jumlah pesan DLQ per alasan, dan \textit{lag consumer}. Karena proses ini berjalan dengan beberapa replika, Prometheus menemukan setiap \textit{pod} melalui DNS dan mengambil metrik dari masing-masing. Dasbor Grafana menjumlahkan metrik itu dan menampilkannya bersama data dari PostgreSQL.
+
+\subsection{Orkestrasi dan idempotensi}
+
+\textit{Flow} Prefect memproses data sampai jam data terakhir yang sudah tertutup, lalu mencatat batas itu di basis data. Setiap langkahnya aman untuk diulang:
+\begin{itemize}
+  \item \textit{quality gate} menulis status dengan \code{UPDATE} sehingga menulis ulang status yang sama tidak mengubah apa pun;
+  \item fitur disimpan dengan \code{INSERT ... ON CONFLICT DO UPDATE} pada pasangan sensor dan jendela;
+  \item pemeriksaan \textit{drift} hanya menambah laporan baru;
+  \item pelatihan ulang selalu menghasilkan versi model baru yang harus melewati \textit{gate}.
+\end{itemize}
+
+Kegagalan ditangani dalam dua tingkat. Setiap \textit{task} diulang otomatis 2 kali jika gagal. Jika \textit{flow} tetap gagal, \textit{hook} kegagalan mengirim notifikasi ke \textit{webhook} beserta parameter untuk menjalankannya ulang. Hanya satu \textit{run} yang boleh berjalan pada satu waktu karena satu pelatihan ulang membutuhkan sekitar 1,2~GiB memori, sedangkan batas memori \textit{pod} \textit{flow} 2~GiB.
+
+\subsection{Penskalaan dan urutan per sensor}
+\label{sec:skala}
+
+Syarat urutan per sensor menentukan cara replika ditambah. Cara yang umum adalah membiarkan beberapa \textit{pod} mengambil pesan dari satu \textit{consumer} secara bergantian. Dengan cara itu, dua bacaan dari sensor yang sama bisa diproses oleh dua \textit{pod} berbeda dan tersimpan dengan urutan terbalik. Karena itu, aliran dibagi ke enam partisi menurut sisa bagi \code{moteid} dengan 6. Setiap partisi punya satu \textit{durable pull consumer}, dan setiap partisi hanya dikerjakan oleh satu \textit{pod} pada satu waktu.
+
+Partisi dibagikan ke replika secara tetap. \textit{Validator}, \textit{loader}, dan \textit{scorer} dijalankan sebagai \textit{StatefulSet} sehingga setiap \textit{pod} punya nomor urut yang tidak berubah. Dengan $n$ replika, replika ke-$i$ mengerjakan partisi $i$, $i+n$, dan seterusnya. Sebelum bekerja, \textit{pod} mengambil \textit{advisory lock} PostgreSQL untuk setiap partisinya. Kunci ini terikat pada koneksi basis data sehingga kunci lepas sendiri saat \textit{pod} mati. Saat \textit{pod} diganti, \textit{pod} baru menunggu sampai kunci \textit{pod} lama lepas. Akibatnya, satu partisi tidak pernah punya dua pemilik. Jika sebuah \textit{pod} hilang tanpa menutup koneksinya, PostgreSQL mengirim \textit{keepalive} setelah koneksi diam 30 detik, lalu mencoba tiga kali dengan jarak 10 detik. Karena itu, kuncinya lepas dalam waktu sekitar satu menit. Jumlah replika ketiga proses ini ditetapkan sebagai variabel Terraform. Variabel itu mengubah jumlah \textit{pod} dan jumlah replika yang dibaca aplikasi secara bersamaan karena keduanya harus sama agar setiap partisi punya tepat satu pemilik.
+
+\textit{Streamer} juga memakai kunci seperti ini agar hanya ada satu pengirim. Jika replika kedua dinyalakan, replika itu hanya menunggu dan tidak membuat sesi baru, yaitu satu putaran pemutaran data dengan titik awal dan \textit{seed} sendiri.
+
+Setiap kali pemilik partisi berganti, \textit{consumer} dikembalikan ke titik \textit{ack} terakhir. \textit{Consumer} memakai \textit{ack} kumulatif: satu \textit{ack} untuk pesan terakhir sebuah kelompok menandai semua pesan sebelumnya selesai. Cara ini menjaga urutan, tetapi punya risiko saat \textit{pod} mati di tengah kelompok. Misalnya, \textit{pod} lama mengambil pesan 1--500 lalu mati sebelum menyimpannya. \textit{Pod} baru bisa langsung menerima pesan 501--1000. Saat pesan 1000 di-\textit{ack}, pesan 1--500 ikut dianggap selesai padahal belum tersimpan. Untuk mencegahnya, pemilik baru memakai fitur \textit{reset consumer} NATS sebelum mengambil pesan pertama. Pesan yang belum di-\textit{ack} lalu dikirim ulang sesuai urutannya.
+
+Putusnya koneksi NATS ditangani dengan cara yang lebih sederhana, yaitu proses berhenti dan dijalankan ulang oleh Kubernetes. Cara ini dipilih karena pesan yang sedang dikirim saat koneksi tersambung ulang bisa hilang.
+
+Proses yang tidak membaca aliran diskalakan dengan cara biasa. API prediksi diatur oleh \textit{HorizontalPodAutoscaler} antara 1 dan 4 replika dengan target pemakaian CPU 70\%. \textit{Webhook} menyimpan setiap kiriman di PostgreSQL sehingga replikanya dapat ditambah dan semua replika menampilkan daftar yang sama. Pada kondisi awal, setiap layanan berjalan dengan satu replika agar klaster muat di satu laptop.
+
+\subsection{Ringkasan pilihan teknologi}
+
+Tabel~\ref{tab:teknologi} merangkum teknologi yang dipakai. Alasan lengkap, alternatif, dan konsekuensi setiap pilihan ada di dokumen \textit{Architecture Decision Record} (ADR-01 sampai ADR-16) yang disertakan bersama kode. Semua komponen berjalan tanpa layanan awan dan bersumber terbuka, kecuali Terraform yang berlisensi \textit{Business Source License}.
+
+\begin{table}[htbp]
+\centering
+\caption[Ringkasan pilihan teknologi per komponen]{\textbf{Ringkasan pilihan teknologi per komponen.} Detail alasan dan alternatif ada di ADR.}
+\label{tab:teknologi}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}L{3.1cm}L{3.6cm}Y@{}}
+\toprule
+\textbf{Komponen} & \textbf{Pilihan} & \textbf{Alasan utama}\\
+\midrule
+Platform & k3d (k3s) + Kustomize & Klaster Kubernetes lengkap di dalam Docker, dengan manifes yang ditulis sekali.\\
+\textit{Infrastructure as code} & Terraform & Satu perintah membuat klaster, membangun \textit{image}, dan menerapkan manifes; jumlah replika menjadi variabel.\\
+\textit{Broker} & NATS JetStream~\citep{jetstream} & \textit{Stream} tahan lama, \textit{pull consumer}, dan deduplikasi bawaan berdasarkan ID pesan.\\
+Arsip mentah & Parquet di SeaweedFS (S3) & Format kolom yang dipartisi menurut waktu; SeaweedFS ringan dan kompatibel dengan S3.\\
+Penyimpanan bersih & PostgreSQL 18 & \code{ON CONFLICT} untuk idempotensi; satu basis data juga melayani MLflow dan Prefect.\\
+Orkestrasi & Prefect 3~\citep{prefect} & Jadwal, \textit{retry} per \textit{task}, dan \textit{hook} kegagalan tanpa \textit{worker pool} terpisah.\\
+Pelatihan & scikit-learn \code{HistGradientBoostingClassifier} & Menerima nilai kosong dan fitur kategorikal secara bawaan; cepat untuk data tabular.\\
+\textit{Registry} & MLflow 3~\citep{mlflow} & Pelacakan \textit{run}, \textit{alias} \code{production}, dan \textit{tag} status.\\
+\textit{Serving} & FastAPI & API prediksi tanpa \textit{state}; metrik melalui pustaka klien Prometheus.\\
+\textit{Monitoring} & Prometheus + Grafana & Dasbor dan sumber data disiapkan dari berkas, tanpa langkah manual.\\
+CI & GitLab CI & \textit{Lint}, uji, dan pembangunan \textit{image}.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Pemasangan}
+
+Terraform dibagi menjadi dua modul karena modul kedua membutuhkan klaster yang dibuat oleh modul pertama. Modul pertama membuat klaster k3d, lalu membangun dan memasukkan semua \textit{image} ke klaster. \textit{Image} hanya dibangun ulang jika kode sumbernya berubah. Modul kedua menerapkan manifes Kubernetes sehingga setiap objek tercatat di \textit{state} Terraform dan setiap perubahan terlihat lebih dulu di \code{terraform plan}. Modul ini juga menempelkan \textit{hash} kode pada setiap \textit{pod} sehingga \textit{pod} dimulai ulang setelah kode berubah.
+
+Setiap \textit{container} diberi \textit{request} dan \textit{limit} dari puncak pemakaian yang diukur saat sistem diberi beban perubahan suhu ruangan dan lonjakan laju kirim. Memori diberi batas atas, sedangkan CPU hanya diberi \textit{request} agar proses tidak diperlambat ketika CPU sedang longgar. Pelatihan memakai memori paling besar, yaitu sekitar 1,2~GiB. Karena itu, \textit{Job} inisialisasi dan \textit{pod} \textit{flow} diberi batas 2~GiB. Fitur GenAI di server MLflow tidak dipakai dan dimatikan sehingga server itu cukup memakai sekitar 0,5~GiB.
+
+Kode aplikasi disusun sebagai satu \textit{workspace} uv dengan satu paket pustaka bersama dan delapan paket layanan. Layanan itu adalah \textit{streamer}, \textit{ingest} (\textit{validator} dan \textit{loader}), \textit{pipeline}, \textit{scorer}, \textit{serving}, \textit{training}, \textit{webhook}, dan \textit{chaos} (program pemeriksa uji). Setiap layanan punya \textit{image} sendiri yang hanya memuat dependensinya. Akibatnya, \textit{image} \textit{webhook}, misalnya, tidak perlu memuat pustaka model. Server MLflow memakai \textit{image} tersendiri, sedangkan server Prefect memakai \textit{image} resmi.
+
+PostgreSQL, NATS, dan SeaweedFS menyimpan datanya di \textit{PersistentVolumeClaim} agar data tidak hilang saat \textit{pod} dimulai ulang.
+
+Semua antarmuka web dibuka melalui Traefik di alamat \code{*.localhost:8080}.

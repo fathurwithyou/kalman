@@ -1,0 +1,80 @@
+\section{Model}
+\label{sec:model}
+
+Model menjawab satu pertanyaan untuk setiap sensor dan setiap jendela 5 menit data: apakah bacaan sensor ini kemungkinan berasal dari sensor yang rusak? Keluarannya adalah \code{fault_score}, yaitu peluang antara 0 dan 1, dan \code{is_fault}, yang bernilai benar jika \code{fault_score} mencapai ambang. Kesulitan utamanya adalah membedakan sensor rusak dari ruangan yang berubah. Jika AC lab mati, suhu semua sensor naik bersamaan. Kejadian itu bukan kerusakan sehingga model tidak boleh memberi \textit{alert}.
+
+\subsection{Metode dan alasannya}
+
+Model yang dipakai adalah \code{HistGradientBoostingClassifier} dari scikit-learn~\citep{sklearn} dengan \textit{learning rate} 0,1, 300 iterasi, paling banyak 31 daun per pohon, dan regularisasi L2 sebesar 1,0. Ada tiga alasan memilih model ini.
+\begin{enumerate}
+  \item Datanya tabular dengan tujuh kolom masukan (Tabel~\ref{tab:fitur}), dan \textit{gradient boosting} berbasis pohon umumnya bekerja baik pada data seperti ini.
+  \item Model ini menerima nilai kosong tanpa imputasi. Jendela pertama sebuah sensor tidak punya \code{temp_delta}, dan sensor yang semua tetangganya mati bisa tidak punya \code{temp_diff_nb}.
+  \item \code{moteid} dapat dipakai langsung sebagai fitur kategorikal. Dengan begitu, model dapat mempelajari sensor yang memang selalu sedikit lebih hangat karena posisinya.
+\end{enumerate}
+
+Alternatif yang dipertimbangkan adalah model deteksi anomali tanpa label, misalnya Isolation Forest. Model seperti itu menandai setiap pola yang jarang, termasuk perubahan ruangan. Karena tidak memakai label, model itu tidak dapat diajari bahwa suhu yang naik bersamaan di seluruh ruangan bukan kerusakan.
+
+\subsection{Fitur}
+\label{sec:fitur}
+
+Fitur dihitung per sensor per jendela 5 menit oleh satu fungsi di pustaka bersama. Pelatihan, \textit{flow} terjadwal, dan \textit{scorer} memanggil fungsi yang sama. Akibatnya, definisi fitur saat pelatihan dan saat \textit{serving} selalu sama. Tabel~\ref{tab:fitur} mendaftar sembilan fitur hitungan beserta \code{moteid}.
+
+\begin{table}[htbp]
+\centering
+\caption[Fitur per sensor per jendela 5 menit]{\textbf{Fitur per sensor per jendela 5 menit.} Tanda $\checkmark$ menandai fitur yang menjadi masukan model.}
+\label{tab:fitur}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}L{2.4cm}L{1.1cm}Y@{}}
+\toprule
+\textbf{Fitur} & \textbf{Model} & \textbf{Definisi}\\
+\midrule
+\code{temp_diff_nb} & $\checkmark$ & Rata-rata suhu sensor dikurangi median rata-rata suhu 5 tetangga terdekat yang melapor pada jendela yang sama.\\
+\code{hum_diff_nb} & $\checkmark$ & Sama seperti \code{temp_diff_nb}, untuk kelembapan.\\
+\code{temp_std} & $\checkmark$ & Simpangan baku suhu di dalam jendela.\\
+\code{temp_range} & $\checkmark$ & Selisih suhu tertinggi dan terendah di dalam jendela.\\
+\code{temp_delta} & $\checkmark$ & Perubahan rata-rata suhu dibanding jendela sebelumnya pada sensor yang sama.\\
+\code{volt_mean} & $\checkmark$ & Rata-rata tegangan baterai.\\
+\code{moteid} & $\checkmark$ & Identitas sensor sebagai fitur kategorikal.\\
+\code{temp_mean}, \code{hum_mean} & -- & Rata-rata suhu dan kelembapan; dipakai untuk \textit{drift} dan isi \textit{alert}.\\
+\code{n_readings} & -- & Jumlah bacaan di dalam jendela.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Suhu dan kelembapan absolut sengaja tidak menjadi masukan model. Jika ruangan memanas 5~°C, semua sensor naik bersama, dan \code{temp_diff_nb} tetap mendekati nol. Model pun tidak melihat kerusakan. Sebaliknya, sensor yang salah kalibrasi +4~°C membuat \code{temp_diff_nb}-nya naik sekitar 4~°C karena tetangganya tidak ikut naik.
+
+Tetangga dipilih berdasarkan jarak Euclides antarkoordinat sensor, dengan dua syarat. Pertama, tetangga harus mengirim data pada jendela yang sama sehingga sensor yang mati dilewati. Kedua, rata-rata suhunya harus masuk akal: berada dalam rentang aturan R5 ($-10$ sampai 60~°C) dan paling jauh 15~°C dari median seluruh ruangan pada jendela itu. Syarat kedua diperlukan karena sensor yang baterainya habis bisa membaca sekitar 120~°C. Jika beberapa sensor seperti itu dipakai sebagai tetangga, median ikut naik, dan sensor sehat di dekatnya akan tampak rusak. Batas 15~°C ini bersifat relatif sehingga susunan tetangga tidak berubah ketika seluruh ruangan menghangat. Pada data, 99,99\% jendela sensor sehat berada dalam 12,6~°C dari median ruangan sehingga batas ini tidak membuang tetangga yang sehat. Jika sebuah tetangga dilewati, sensor terdekat berikutnya yang dipakai.
+
+Fitur bersifat \textit{point-in-time correct}. Fitur sebuah jendela hanya memakai bacaan dengan waktu kejadian di dalam jendela itu, ditambah jendela sebelumnya untuk \code{temp_delta}. Bacaan yang datang terlambat masuk ke jendela sesuai waktu kejadiannya, bukan waktu kedatangannya. Uji unit memastikan bahwa menambahkan data dari masa depan tidak mengubah fitur jendela yang sudah ada.
+
+\subsection{Label}
+
+Data Intel Lab tidak memiliki label kerusakan, kecuali bacaan di atas 60~°C saat baterai hampir habis. Karena itu, label dibuat secara sintetis. Pada segmen \code{train}, \code{val}, dan \code{canary}, masing-masing 300 kejadian disuntikkan ke bacaan asli. Setiap kejadian berlangsung 1--6 jam:
+\begin{itemize}
+  \item \textbf{label positif}: pergeseran tetap $\pm$2--8~°C, lonjakan +10--40~°C pada 20\% bacaan, dan pergeseran yang naik perlahan sampai 4--10~°C, masing-masing pada satu sensor;
+  \item \textbf{label negatif}: kenaikan suhu seluruh ruangan +2--8~°C dan derau kecil pada semua sensor.
+\end{itemize}
+
+Sebuah jendela diberi label rusak jika memuat bacaan suntikan dengan selisih minimal 2~°C, atau jika \code{temp_mean}-nya di atas 60~°C. Kejadian ruangan sengaja disuntikkan sebagai contoh negatif. Tujuannya agar model belajar bahwa semua sensor yang bergerak bersama berarti ruangan berubah, bukan sensor rusak.
+
+\subsection{Ambang \texttt{fault\_score} dan metrik}
+
+Ambang dipilih pada segmen \code{val}. Kurva \textit{precision}--\textit{recall} dihitung untuk setiap kemungkinan ambang, lalu dipilih ambang dengan F1 tertinggi. Ambang ini disimpan bersama \textit{run} di MLflow dan dibaca kembali oleh \textit{scorer} dan API prediksi. Metrik utamanya adalah F1 pada segmen \code{canary}. Akurasi tidak dipakai karena kelas rusak jauh lebih sedikit, sekitar 14\% jendela. Model yang selalu menjawab ``sehat'' pun akan mendapat akurasi 86\%.
+
+Tabel~\ref{tab:metrik} memuat metrik model pertama yang dilatih saat sistem dinyalakan.
+
+\input{results/model-metrics.tex}
+
+\subsection{Pelatihan ulang dan \textit{gate}}
+
+Setiap \textit{flow} membandingkan sebaran fitur 24 jam data terakhir dengan sampel referensi dari data latih model \textit{production}. Sembilan fitur hitungan diuji satu per satu dengan dua uji. Uji pertama adalah PSI (\textit{Population Stability Index})~\citep{psi} dengan 10 \textit{bin} dari desil data referensi. Uji kedua adalah statistik KS (Kolmogorov--Smirnov dua sampel). PSI peka terhadap pergeseran pada \textit{bin} tertentu, sedangkan KS mengukur jarak terbesar antara dua sebaran kumulatif.
+
+Sebuah fitur dinyatakan \textit{drift} hanya jika PSI $> 0{,}2$ \emph{dan} KS $> 0{,}1$. Syarat ganda ini mengurangi alarm palsu. Nilai-$p$ uji KS tidak dipakai karena dengan ribuan jendela, perbedaan sekecil apa pun akan tampak signifikan. Uji juga hanya dijalankan jika rentang 24 jam itu berisi minimal 500 jendela. Hasilnya disimpan di basis data.
+
+Jika ada fitur yang \textit{drift}, \textit{flow} melatih model baru. Data latihnya adalah bacaan berstatus \code{pass} dari 3 hari terakhir, tanpa jendela yang sudah diprediksi rusak oleh model \textit{production}. Data itu lalu diberi label sintetis dengan cara yang sama seperti data latih pertama. Jendela yang diprediksi rusak dibuang agar tidak ikut dipelajari sebagai contoh sehat. Jika data aliran belum mencapai 3 hari, kekurangannya diambil dari akhir segmen \code{train}. Pelatihan ulang dibatasi paling cepat sekali per 12 jam data agar satu kejadian \textit{drift} tidak memicu pelatihan berulang-ulang.
+
+Setiap \textit{run} pelatihan mencatat parameter, daftar fitur, versi data, metrik, ambang, statistik fitur, dan sampel referensi untuk \textit{drift}. Model didaftarkan sebagai versi baru dengan \textit{tag} \code{status=candidate}. \textit{Gate} lalu membandingkan F1 \textit{canary} model baru dengan model \textit{production}:
+\[
+  \mathrm{F1}_{\text{baru}} \;\geq\; \max\bigl(0{,}6,\; \mathrm{F1}_{\textit{production}} - 0{,}01\bigr).
+\]
+Jika lolos, \textit{alias} \code{production} dipindahkan ke versi baru. Versi lama mendapat \code{status=archived}, dan versi baru mendapat \code{status=production}. Jika gagal, versi baru diberi \code{status=archived}. Tidak ada versi yang dihapus sehingga \textit{rollback} cukup dilakukan dengan memindahkan \textit{alias} kembali ke versi lama.

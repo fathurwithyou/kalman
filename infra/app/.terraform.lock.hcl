@@ -1,9 +1,12 @@
+# This file is maintained automatically by "terraform init".
+# Manual edits may be lost in future updates.
 
 provider "registry.terraform.io/kbst/kustomization" {
   version     = "0.9.8"
   constraints = "0.9.8"
   hashes = [
     "h1:igtyug33PbANpntJ1TeoURehQSaNCxw+E4iCVX3YTVU=",
+    "h1:sfTMNlekbd3K2A/jWoOmaIIgKAWOIZ0+6UgdaXYqQtc=",
     "zh:017263de7a8ddff95928ab28e0d2340f82985da4463dee0be567fd5f0c59bef7",
     "zh:0dcd6ca9e5409d190dadaee23e1abda1f366d688bb8967218e14b4132055e4a8",
     "zh:1de64a71c5aba052d2f6b39d64fda06f2aaf91e0bb583094bbf484dde9653215",

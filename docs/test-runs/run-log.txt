@@ -1,0 +1,148 @@
+06:29:45 reset namespace
+06:32:52 namespace ready
+06:32:52 streamer seed 2146594210
+06:33:10 SESSION a641a950|2146594210|111010|2004-03-18 06:18:15.736898
+06:33:10 warmup
+06:36:20 inject C01
+06:38:33 clear C01
+06:39:36 inject C02
+06:40:45 clear C02
+06:41:49 inject C03
+06:45:04 clear C03
+06:46:08 inject C04
+06:48:21 clear C04
+06:49:23 inject C06
+06:52:39 clear C06
+06:53:43 inject C07
+06:54:53 clear C07
+06:55:56 inject C08
+06:56:06 clear C08
+06:57:11 inject C09
+06:58:20 clear C09
+06:59:55 inject C10
+07:00:17 clear C10
+07:01:53 inject C05
+07:26:44 clear C05
+07:29:56 streamer stopped
+07:31:33 processed_until=2004-03-20 13:00:00
+kubectl -n labsense exec deployment/chaos -- python -m chaos a641a950 
+| case | pass | detail |
+|---|---|---|
+| baseline | PASS | sent=166842 archived=166842 stored(readings+dlq)=164842 lag=0.0 windows_with_features=27583/27583 model_served=True |
+| C01 | PASS | targets=[29] first_alert=2004-03-18 09:45:00 others=[] caused_by_case=[] precision=1.00 faulty_before=[16, 17, 35] |
+| C02 | PASS | targets=[48] first_alert=None others=[] caused_by_case=[] precision=nan faulty_before=[17, 19, 35] |
+| C03 | PASS | targets=[45] first_alert=2004-03-18 16:00:00 others=[6, 16, 17] caused_by_case=[] precision=0.29 faulty_before=[19, 35] |
+| C04 | PASS | noisy_readings=6783 alerts=0 caused_by_case=[] faulty_before=[6, 16, 17, 19, 35, 45] |
+| C05 | PASS | drifted=['temp_range', 'temp_std', 'hum_mean', 'temp_mean', 'volt_mean'] gated=['v6:archived', 'v5:archived'] alerts=12 caused_by_case=0 faulty_before=[6, 16, 17, 19, 35, 38] |
+| C06 | PASS | stopped=[21, 22] neighbours=[18, 19, 20, 23, 24, 25] alerted=[] caused_by_case=[] faulty_before=[6, 16, 17, 19, 35] |
+| C07 | PASS | corrupted=182 in_dlq=182 by_rule={'R4': 47, 'R1': 36, 'R3': 52, 'R2': 47} ingest_alive=True |
+| C08 | PASS | resent=2000 stored_as_new_rows=0 |
+| C09 | PASS | late=703 arrived=703 windows=613/613 differing_features=0 |
+make check SESSION=- CASES=C11
+make[1]: Entering directory '/mnt/c/Documents/a_semester_7/x-ops/tubes-2/kalman'
+kubectl -n labsense exec deployment/chaos -- python -m chaos - C11
+| case | pass | detail |
+|---|---|---|
+| C11 | PASS | failed_run=gabby-fennec:Failed notified=True rerun=Completed features 561->561 |
+make[1]: Leaving directory '/mnt/c/Documents/a_semester_7/x-ops/tubes-2/kalman'
+a641a950|2146594210|111010|2004-03-18 06:18:15.736898|166842
+07:32:32 CHECK DONE
+07:32:32 streamer seed 5
+07:32:50 RESILIENCE SESSION 88235538
+07:33:54 streamer x2
+07:34:16 streamer x1
+07:34:38 killed validator-0 (1/12)
+07:34:51 killed loader-0 (2/12)
+07:35:05 killed validator-0 (3/12)
+07:35:17 killed loader-0 (4/12)
+07:35:30 killed validator-0 (5/12)
+07:35:44 killed loader-0 (6/12)
+07:35:56 killed validator-0 (7/12)
+07:36:11 killed loader-0 (8/12)
+07:36:23 killed validator-0 (9/12)
+07:36:35 killed loader-0 (10/12)
+07:36:50 killed validator-0 (11/12)
+07:37:02 killed loader-0 (12/12)
+07:37:53 nats restarted
+07:38:36 terraform replicas=2
+07:39:55 terraform replicas=3
+07:41:46 terraform replicas=1
+07:43:26 resilience streamer stopped
+kubectl -n labsense exec deployment/chaos -- python -m chaos 88235538 baseline
+| case | pass | detail |
+|---|---|---|
+| baseline | PASS | sent=33434 archived=33434 stored(readings+dlq)=33434 lag=0.0 windows_with_features=5502/5502 model_served=True |
+sent=33434 archived=33434 missing_from_store=0 explained_as_natural_duplicates=0 out_of_order=0 alerts_closer_than_1h=0 webhook_alerts=332 distinct=332 advisory_locks_held=19
+sessions_created=1
+terraform_plan_exit=0 (0 = no diff)
+07:47:07 RESILIENCE DONE
+requests=5612 statuses={200: 5612} p50=0.470s p95=0.771s
+07:47:07 cpu=2% replicas=1
+07:47:19 cpu=2% replicas=1
+07:47:30 cpu=3% replicas=1
+07:47:41 cpu=2175% replicas=1
+07:47:53 cpu=2175% replicas=1
+07:48:05 cpu=2857% replicas=4
+07:48:16 cpu=2025% replicas=4
+07:48:28 cpu=2025% replicas=4
+07:48:39 cpu=2768% replicas=4
+07:48:49 cpu=657% replicas=4
+07:49:02 cpu=758% replicas=4
+07:49:13 cpu=758% replicas=4
+07:49:25 cpu=627% replicas=4
+07:49:36 cpu=729% replicas=4
+07:49:49 cpu=608% replicas=4
+07:50:00 cpu=608% replicas=4
+07:50:13 cpu=718% replicas=4
+07:50:24 cpu=690% replicas=4
+07:50:35 cpu=690% replicas=4
+07:50:45 cpu=512% replicas=4
+07:50:55 cpu=2% replicas=4
+07:51:08 cpu=2% replicas=4
+07:51:18 cpu=2% replicas=4
+07:51:28 cpu=1% replicas=4
+07:51:40 cpu=1% replicas=4
+07:51:51 cpu=2% replicas=4
+mlflow-6b55578775-xvwkw       6m    511Mi   
+grafana-6cdf79bf8-rnqlh       21m   451Mi   
+flows-7487457fcb-2whsv        1m    333Mi   
+postgres-0                    13m   246Mi   
+serve-7c8ff57785-nhgn9        4m    227Mi   
+prefect-86b44d874f-wqthf      44m   222Mi   
+scorer-0                      2m    221Mi   
+chaos-6758c794b6-jvjhc        0m    199Mi   
+seaweedfs-0                   9m    190Mi   
+validator-0                   6m    106Mi   
+webhook-6885b576dd-b99v2      4m    60Mi    
+loader-0                      7m    50Mi    
+prometheus-67b9fb549d-26dsk   8m    49Mi    
+nats-0                        16m   39Mi    
+/mnt/c/Users/USER/AppData/Local/Temp/labsense-run/cont.sh: line 63: kill: (5171) - No such process
+flows-7487457fcb-2whsv 859Mi
+grafana-6cdf79bf8-rnqlh 561Mi
+mlflow-6b55578775-xvwkw 512Mi
+seaweedfs-0 447Mi
+chaos-6758c794b6-jvjhc 438Mi
+scorer-1 272Mi
+scorer-0 258Mi
+postgres-0 258Mi
+serve-7c8ff57785-nhgn9 235Mi
+prefect-86b44d874f-wqthf 223Mi
+serve-7c8ff57785-kqfwg 222Mi
+serve-7c8ff57785-7kp7q 220Mi
+serve-7c8ff57785-jfcjs 218Mi
+scorer-2 215Mi
+validator-0 156Mi
+nats-0 102Mi
+validator-1 89Mi
+validator-2 81Mi
+streamer-5b4bbdcc65-gt6l2 69Mi
+streamer-57fb499f4d-vflx2 63Mi
+webhook-6885b576dd-b99v2 61Mi
+streamer-5b4bbdcc65-r6jwz 55Mi
+loader-0 53Mi
+prometheus-67b9fb549d-26dsk 51Mi
+loader-2 51Mi
+loader-1 49Mi
+08:00:10 streamer args restored
+08:00:10 ALL DONE

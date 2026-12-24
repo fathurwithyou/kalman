@@ -1,0 +1,45 @@
+\section{Cara Menjalankan}
+\label{app:jalan}
+
+Prasyarat: Docker dengan ruang disk kosong minimal 15~GB, k3d 5.x, \code{kubectl}, Terraform 1.6 atau lebih baru, \code{make}, dan \code{openssl}. Tidak ada paket Python yang dipasang di mesin \textit{host}.
+
+\begin{lstlisting}
+make up                     # klaster, image, rahasia, manifes, model pertama
+make stream                 # sesi baru: titik awal acak, seed tercatat
+make inject CASE=C01        # pasang skenario C01 tanpa restart
+make clear                  # cabut skenario
+make check SESSION=<id>     # tabel lulus/gagal baseline + skenario di truth log
+make c11                    # kasus C11
+make down                   # hapus klaster dan semua volume
+\end{lstlisting}
+
+Jumlah replika proses berpartisi diubah melalui variabel Terraform, misalnya:
+\begin{lstlisting}
+make deploy TF_ARGS="-var 'partitioned_replicas={validator=3,loader=3,scorer=2}'"
+\end{lstlisting}
+
+Antarmuka web tersedia di \code{grafana.localhost:8080}, \code{mlflow.localhost:8080}, \code{prefect.localhost:8080}, \code{prometheus.localhost:8080}, \code{serve.localhost:8080/docs}, dan \code{webhook.localhost:8080/received}.
+
+\section{Contoh \textit{Alert}}
+\label{app:alert}
+
+\input{results/alert-example.tex}
+
+\section{Pembagian Kerja}
+\label{app:kerja}
+
+\begin{table}[htbp]
+\centering
+\caption{\textbf{Pembagian kerja anggota kelompok.}}
+\label{tab:kerja}
+\small
+\begin{tabularx}{\textwidth}{@{}L{4.2cm}L{2cm}Y@{}}
+\toprule
+\textbf{Anggota} & \textbf{NIM} & \textbf{Tanggung jawab}\\
+\midrule
+Muhammad Fathur Rizky & 13523105 & [isi tanggung jawab]\\
+{[Nama Anggota 2]} & [NIM] & [isi tanggung jawab]\\
+{[Nama Anggota 3]} & [NIM] & [isi tanggung jawab]\\
+\bottomrule
+\end{tabularx}
+\end{table}

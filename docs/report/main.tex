@@ -1,0 +1,132 @@
+\PassOptionsToPackage{indonesian}{babel}
+\PassOptionsToPackage{table}{xcolor}
+\documentclass{fairmeta}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+
+\definecolor{fairamber}{HTML}{E29400}
+\selectlanguage{indonesian}
+\addto\captionsindonesian{%
+  \renewcommand{\contentsname}{Daftar Isi}%
+  \renewcommand{\listfigurename}{Daftar Gambar}%
+  \renewcommand{\listtablename}{Daftar Tabel}%
+  \renewcommand{\figurename}{Gambar}%
+  \renewcommand{\tablename}{Tabel}%
+}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+\emergencystretch=2em
+\renewcommand{\arraystretch}{1.12}
+\captionsetup[table]{skip=5pt}
+\captionsetup[figure]{skip=6pt}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\pass}{\textcolor{green!45!black}{\textbf{LULUS}}}
+\newcommand{\fail}{\textcolor{red!70!black}{\textbf{GAGAL}}}
+\newtcolorbox{evidencebox}[1]{
+  enhanced,breakable,
+  colback=metabg,
+  frame hidden,
+  borderline west={2pt}{0pt}{metablue},
+  arc=2mm,
+  left=2.5mm,right=2.5mm,top=1.5mm,bottom=1.5mm,
+  before skip=0.8em,after skip=0.8em,
+  title={#1},
+  fonttitle=\sffamily\bfseries\color{metafg},
+  attach boxed title to top left={xshift=1.5mm,yshift=-1mm},
+  boxed title style={colback=metabg,frame hidden}
+}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  frame=none,
+  backgroundcolor=\color{metabg},
+  xleftmargin=0.4em,
+  aboveskip=0.3em,
+  belowskip=0.3em
+}
+
+\makeatletter
+\renewcommand{\mymaketitle}{%
+  \thispagestyle{empty}%
+  \tcbset{enhanced,frame hidden}%
+  \tcbset{left=0.5cm,right=0.5cm,top=0.5cm,bottom=0.5cm,arc=10pt}%
+  \tcbset{colback=metabg,before skip=0pt,grow to left by=1.5pt,grow to right by=1.5pt}%
+  \tcbset{overlay={\node[anchor=north east,at=(frame.north east),
+    xshift=-0.5cm,yshift=-0.45cm,fill=metafg,rounded corners=3pt,inner sep=5pt]
+    {\includegraphics[width=2.25cm]{assets/stei-logo.png}};}}%
+  \begin{tcolorbox}
+    \setlength{\parindent}{0cm}%
+    \setlength{\parskip}{0.5cm}%
+    {\setlength{\parskip}{0cm}%
+      \raggedright\nohyphens%
+      {\setstretch{1.35}\parbox{\dimexpr\linewidth-3.3cm\relax}{\titlelist}\par}%
+      \vskip 0.2cm%
+      \authorlist\par%
+      \vskip 0.2cm%
+      \affiliationlist\par%
+      \contributionlist\par%
+    }%
+    \abstractlist\par%
+    \vskip 0.5cm%
+    {\setlength{\parskip}{0cm}%
+      \ifdefempty{\metadatalist}{\vspace*{0.65cm}}{\metadatalist\par}%
+    }%
+  \end{tcolorbox}%
+  \tcbset{reset}%
+  \FloatBarrier
+}
+\makeatother
+
+\title{LabSense: Putaran DataOps--MLOps Otomatis untuk Mendeteksi Sensor Rusak}
+\input{members.tex}
+\affiliation[1]{Program Studi Teknik Informatika, Sekolah Teknik Elektro dan Informatika, Institut Teknologi Bandung}
+\metadata[Mata kuliah]{IF4054 X-Ops, Tugas Besar 2}
+\metadata[Repositori]{GitLab ITB, grup \code{IF4054-2026-T2-<NIM1>-<NIM2>-<NIM3>}}
+\abstract{\input{sections/abstract.tex}}
+\hypersetup{pdftitle={LabSense: Putaran DataOps-MLOps Otomatis untuk Mendeteksi Sensor Rusak}}
+
+\begin{document}
+\selectlanguage{indonesian}
+
+\hypersetup{pageanchor=false}
+\maketitle
+\clearpage
+\pagenumbering{roman}
+\hypersetup{pageanchor=true}
+
+\input{sections/summary.tex}
+
+\clearpage
+\begingroup
+\hypersetup{linkcolor=metafg}
+\tableofcontents
+\endgroup
+\clearpage
+\pagenumbering{arabic}
+
+\input{sections/architecture.tex}
+\input{sections/data.tex}
+\input{sections/model.tex}
+\input{sections/testing.tex}
+
+\input{sections/references.tex}
+
+\clearpage
+\beginappendix
+\input{sections/appendix.tex}
+
+\end{document}

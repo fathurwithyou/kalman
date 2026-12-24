@@ -1,0 +1,23 @@
+\section*{Ringkasan Eksekutif}
+\addcontentsline{toc}{section}{Ringkasan Eksekutif}
+
+\textbf{Masalah.} Lab Intel Berkeley memiliki 54 sensor suhu, kelembapan, cahaya, dan tegangan. Sensor dapat rusak dengan banyak cara, misalnya salah kalibrasi, berderau, melonjak, atau mati. Di sisi lain, ruangan juga bisa berubah. Jika AC mati, semua sensor menghangat bersamaan, dan itu bukan kerusakan. Sistem harus mendeteksi sensor rusak secara otomatis tanpa memberi \textit{alert} palsu saat ruangan berubah. Sistem juga harus tetap berjalan ketika data datang rusak, ganda, terlambat, atau melonjak.
+
+\textbf{Solusi.} LabSense adalah satu putaran otomatis dari data mentah sampai \textit{alert}. Seluruh sistem berjalan di klaster Kubernetes lokal (k3d) yang dibuat dengan Terraform dan dinyalakan dengan satu perintah.
+\begin{itemize}
+  \item \textbf{\textit{Ingest}.} \textit{Streamer} memutar ulang data 60 kali lebih cepat ke NATS JetStream. \textit{Validator} menyimpan pesan mentah sebagai Parquet, memeriksa kontrak data, dan mengirim pesan cacat ke \textit{dead-letter queue} (DLQ) beserta alasannya. Pemeriksaan kontrak dan \textit{flow} bersama-sama menjalankan sebelas aturan.
+  \item \textbf{Kualitas dan fitur.} \textit{Flow} Prefect berjalan setiap menit. \textit{Flow} ini memberi status \code{pass}, \code{quarantine}, atau \code{drop} pada setiap bacaan, lalu menghitung sembilan fitur per sensor untuk setiap jendela 5 menit.
+  \item \textbf{Model dan \textit{gate}.} Model \textit{gradient boosting} memakai selisih sensor terhadap lima tetangga terdekatnya, bukan suhu absolut. Karena itu, ruangan yang menghangat tidak terlihat sebagai kerusakan. Model baru menggantikan model lama hanya jika F1 \textit{canary}-nya minimal 0,6 dan tidak lebih dari 0,01 di bawah model lama.
+  \item \textbf{\textit{Alert} dan penskalaan.} \textit{Alert} dikirim ke \textit{webhook} jika sebuah sensor rusak pada 3 jendela berturut-turut (15 menit data). Aliran dibagi ke enam partisi sehingga \textit{validator}, \textit{loader}, dan \textit{scorer} dapat berjalan dengan beberapa replika tanpa mengacak urutan data per sensor. API prediksi menambah replikanya sendiri saat bebannya naik.
+\end{itemize}
+
+\textbf{Hasil utama.}
+\begin{itemize}
+  \item Model pertama mencapai F1 \textit{canary} 0,803, dengan \textit{precision} 0,768 dan \textit{recall} 0,841.
+  \item Uji \textit{baseline} dan kesebelas kasus \textit{chaos} (C01--C11) lulus. Semua 166.842 pesan yang dikirim pada sesi utama tersimpan di arsip mentah. Sensor yang suhunya dinaikkan 4~°C terdeteksi dalam 3 jendela, 2.000 pesan kirim ulang tidak tersimpan ganda di tabel bacaan, dan 703 pesan terlambat menghasilkan fitur yang sama persis dengan data lengkap. Saat suhu seluruh ruangan dinaikkan 5~°C, tidak ada \textit{alert} yang disebabkan perubahan itu, dan kedua model kandidat yang dilatih ulang ditolak \textit{gate}.
+  \item Pada uji ketahanan, 12 \textit{pod} dimatikan paksa, NATS dimulai ulang, dan jumlah replika diubah tiga kali selama aliran berjalan. Semua 33.434 pesan tetap tersimpan, urutan data per sensor tetap benar, dan tidak ada \textit{alert} ganda. Saat diberi beban, API prediksi bertambah dari 1 menjadi 4 replika dan menjawab 5.612 permintaan tanpa galat.
+\end{itemize}
+
+\textbf{Temuan penting.} Banyak sensor pada akhir Maret memang rusak atau bergeser sendiri dari tetangganya tanpa disuntik gangguan. Karena itu, uji \textit{chaos} memakai pemeriksaan kontrafaktual. Sebuah \textit{alert} dianggap disebabkan oleh gangguan hanya jika \textit{alert} itu hilang ketika data yang diubah dikembalikan ke nilai aslinya.
+
+\textbf{Keterbatasan.} Label kerusakan dibuat secara sintetis. PostgreSQL, NATS, SeaweedFS, dan server Prefect masih berjalan sebagai satu \textit{instance} pada satu \textit{node}. Rinciannya ada di Bagian~\ref{sec:batasan}.

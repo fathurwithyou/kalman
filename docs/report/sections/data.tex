@@ -1,0 +1,33 @@
+\section{Pembagian Data}
+\label{sec:data}
+
+\subsection{Metode dan alasannya}
+
+Data Intel Berkeley Lab~\citep{intellab} dibagi menurut waktu menjadi empat segmen yang tidak saling tumpang tindih (Tabel~\ref{tab:split}). Pembagian acak tidak dipakai karena bacaan yang berdekatan waktunya hampir sama. Jika satu jam data terbagi ke segmen latih dan segmen uji, model akan dinilai pada data yang hampir sudah ia lihat. Akibatnya, F1 akan tampak lebih tinggi daripada kemampuan model yang sebenarnya.
+
+\begin{table}[htbp]
+\centering
+\caption[Empat segmen data menurut waktu]{\textbf{Empat segmen data menurut waktu, dari yang paling lama sampai yang paling baru.} Batas akhir tidak termasuk.}
+\label{tab:split}
+\small
+\begin{tabularx}{\textwidth}{@{}L{1.6cm}L{3.4cm}R{1.8cm}Y@{}}
+\toprule
+\textbf{Segmen} & \textbf{Rentang (2004)} & \textbf{Baris} & \textbf{Kegunaan}\\
+\midrule
+\code{train} & 28 Februari--10 Maret & 1.032.096 & Melatih model pertama dan menjadi data lama saat pelatihan ulang.\\
+\code{val} & 10--14 Maret & 272.345 & Memilih ambang \code{fault_score}.\\
+\code{canary} & 14--17 Maret & 179.694 & Data uji \textit{gate} promosi; sama untuk setiap model.\\
+\code{stream} & 17--24 Maret & 499.053 & Diputar ulang oleh \textit{streamer} sebagai data langsung.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Urutan segmen mengikuti urutan pemakaiannya. Model dilatih pada data paling lama, ambangnya dipilih pada periode sesudahnya, lalu model diuji pada periode yang lebih baru lagi. Segmen \code{stream} berada paling akhir karena berperan sebagai data yang belum pernah dilihat sistem.
+
+Segmen \code{train} mendapat porsi terbesar, yaitu sekitar 52\% baris. Hanya segmen ini yang dipakai untuk melatih model pertama, sedangkan segmen lain dipakai untuk memilih ambang, menguji, dan memutar ulang data.
+
+\subsection{Reprodusibilitas}
+
+Pembagian data dapat diulang dan diperiksa. Jumlah baris dan \textit{hash} SHA-256 setiap segmen dicatat bersama hasil pembagian. Setiap \textit{run} pelatihan di MLflow juga mencatat versi data, yaitu \textit{hash} dari pasangan \code{moteid}, waktu, dan suhu yang benar-benar dipakai. Dengan begitu, dua \textit{run} dapat dicek apakah berasal dari data yang sama.
+
+Segmen \code{train}, \code{val}, dan \code{canary} diberi label sintetis, masing-masing dengan \textit{seed} tetap. Karena itu, setiap model, termasuk model hasil pelatihan ulang, dinilai pada data \textit{canary} yang sama persis. Perbandingan F1 antara model lama dan model baru menjadi adil.
