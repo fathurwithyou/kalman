@@ -1,11 +1,11 @@
-# Dataset is not shipped (only the mote coordinates needed at runtime)
+# Raw dataset stays local; the splits in data/splits/ are committed (a deliverable)
 data/raw/
-data/splits/
 data/connectivity.txt
 dataset.zip
 
-# Documentation and agent files stay local: only the README ships
-docs/
+# Documentation and agent files stay local: only the README and the ADR ship
+docs/*
+!docs/adr.md
 reports/
 research_notes/
 /*.md

@@ -1,0 +1,27 @@
+{
+  "train": {
+    "from": "2004-02-28",
+    "to": "2004-03-10",
+    "rows": 1032096,
+    "sha256": "9311d4fef337e69ba70cce2a8316631c034309b12c2dfa8c38057dac88bc19b0"
+  },
+  "val": {
+    "from": "2004-03-10",
+    "to": "2004-03-14",
+    "rows": 272345,
+    "sha256": "de4763d879a8d13f91b9f7c9fdba13eb1926c299efe4cb78e96810816c6c7579"
+  },
+  "canary": {
+    "from": "2004-03-14",
+    "to": "2004-03-17",
+    "rows": 179694,
+    "sha256": "1432e6828603f97c666c8e67691b27a884e3c2f4c8c608dc9d625ba2de4733e4"
+  },
+  "stream": {
+    "from": "2004-03-17",
+    "to": "2004-03-24",
+    "rows": 499053,
+    "sha256": "10a4d563dc30c4a6cbb7ec0f970c28eb57e09b3d32df0b36d594e51ffc3414e5"
+  },
+  "_unparseable_timestamp_rows": 0
+}
