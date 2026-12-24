@@ -104,12 +104,13 @@ Satu entri per komponen. Format: konteks, keputusan, alternatif, alasan, konseku
 - **Keputusan.** Prometheus mengambil metrik dari `ingest` (pesan, DLQ per alasan, *lag*), `scorer` (jendela dinilai, kerusakan per *mote*, *alert*, durasi penilaian, versi model, *watermark*), `serve` (latensi `/predict`, versi model), dan prometheus-nats-exporter. Grafana disiapkan lewat berkas *provisioning*: sumber data Prometheus dan PostgreSQL serta dasbor LabSense.
 - **Alternatif.** Stack Grafana LGTM lengkap (berlebihan), atau dasbor buatan sendiri.
 - **Alasan.** Kedua alat itu standar industri dan dapat dikonfigurasi deklaratif.
-- **Konsekuensi.** Data Prometheus disimpan di `emptyDir` sehingga hilang bila *pod* dijalankan ulang (ditandai `ponytail`).
+- **Konsekuensi.** Data Prometheus disimpan di `emptyDir` sehingga hilang bila *pod* dijalankan ulang, keterbatasan yang disengaja.
 
 ## ADR-13 CI: GitLab CI
 
 - **Konteks.** Repositori dikumpulkan di grup GitLab.
 - **Keputusan.** *Pipeline* punya dua tahap. Tahap `check` menjalankan `lint` (`ruff format --check`, `ruff check`, `ty check`) dan `test` (`pytest`), keduanya setelah `uv sync --locked`. Tahap `build` membangun satu *image* per servis lewat *matrix*, ditambah *image* MLflow, dengan Docker-in-Docker, lalu mendorongnya ke *registry* proyek pada cabang utama.
+- **Alternatif.** GitHub Actions (tidak berjalan di GitLab tempat repositori dikumpulkan), atau menjalankan `make lint` dan `make test` secara manual (mudah terlewat).
 - **Alasan.** `--locked` memastikan `uv.lock` selaras dengan semua `pyproject.toml` di *workspace*, dan *image* yang dibangun CI sama dengan yang dipakai `make up`. *Matrix* membangun *image* secara paralel dan menunjukkan servis mana yang gagal.
 - **Konsekuensi.** Uji yang membutuhkan infrastruktur (NATS, Postgres, MLflow) tidak dijalankan di CI, melainkan lewat `make check` di klaster.
 
