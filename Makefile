@@ -5,7 +5,11 @@ UVRUN   := docker run --rm -v "$(CURDIR)":/app -w /app -e UV_PROJECT_ENVIRONMENT
 
 .PHONY: up cluster deploy wait urls stream stop session inject clear check c11 lock test lint down
 
-up: cluster deploy wait urls
+up: data/splits/manifest.json cluster deploy wait urls
+
+# The splits are committed; this only rebuilds them when they are missing.
+data/splits/manifest.json:
+	$(UVRUN) sh -c 'python -m zipfile -e dataset.zip data/raw && python scripts/split.py data/raw/data_shared.txt data/splits'
 
 cluster:
 	terraform -chdir=infra/cluster init -input=false
