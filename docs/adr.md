@@ -105,7 +105,7 @@ One entry per component: context, decision, alternatives, reason, consequences. 
 ## ADR-13 CI: GitLab CI
 
 - **Context.** The repository is submitted in a GitLab group.
-- **Decision.** Two stages. `check` runs `lint` (`ruff format --check`, `ruff check`, `ty check`) and `test` (`pytest`) after `uv sync --locked`. `build` builds one image per service in a matrix, plus the MLflow image, with Docker-in-Docker, and pushes from the default branch.
+- **Decision.** Two stages. `check` runs `lint` (`ruff format --check`, `ruff check`, `ty check`) and `test` (`pytest`) after `uv sync --locked`. `build` builds one image per service in a matrix, plus the MLflow image, with Docker-in-Docker, and pushes from the default branch when the GitLab instance has a container registry. `gitlab-edu` has none, so there the images are only built.
 - **Alternatives.** GitHub Actions (does not run where the repository is submitted), running `make lint` and `make test` by hand.
 - **Reason.** `--locked` keeps `uv.lock` in step with every `pyproject.toml`, CI builds the same images as `make up`, and the matrix shows which service failed.
 - **Consequences.** Tests that need infrastructure (NATS, Postgres, MLflow) run on the cluster with `make check`, not in CI.
