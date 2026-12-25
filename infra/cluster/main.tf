@@ -46,6 +46,7 @@ resource "terraform_data" "images" {
   triggers_replace = [local.source_hash, terraform_data.cluster.id]
 
   provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
     working_dir = local.root
     command     = <<-EOT
       set -e
