@@ -3,15 +3,10 @@ data/raw/
 data/connectivity.txt
 dataset.zip
 
-# Local notes stay untracked; README and ADR ship
+# Only the deliverables under docs/ are tracked
 docs/*
 !docs/adr.md
-reports/
-research_notes/
-/*.md
-!/README.md
-.zed/
-Tugas Besar X-Ops LabSense.pdf
+!docs/laporan.pdf
 
 # Secrets (k8s/secrets.env.example is the template)
 .env
