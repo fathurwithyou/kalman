@@ -14,7 +14,7 @@
 \textbf{Hasil utama.}
 \begin{itemize}
   \item Model pertama mencapai F1 \textit{canary} 0,803, dengan \textit{precision} 0,768 dan \textit{recall} 0,841.
-  \item Uji \textit{baseline} dan kesebelas kasus \textit{chaos} (C01--C11) lulus. Semua 166.842 pesan yang dikirim pada sesi utama tersimpan di arsip mentah. Sensor yang suhunya dinaikkan 4~°C terdeteksi dalam 3 \textit{window}, 2.000 pesan kirim ulang tidak tersimpan ganda di tabel bacaan, dan 703 pesan terlambat menghasilkan fitur yang sama persis dengan data lengkap. Saat suhu seluruh ruangan dinaikkan 5~°C, tidak ada \textit{alert} yang disebabkan perubahan itu, dan kedua model kandidat yang dilatih ulang tidak dipromosikan.
+  \item Uji \textit{baseline} dan kesebelas kasus \textit{chaos} (C01--C11) lulus. Semua 166.842 pesan yang dikirim pada sesi utama tersimpan di arsip mentah. Sensor yang suhunya dinaikkan 4~°C terdeteksi dalam 3 \textit{window}, 2.000 pesan kirim ulang tidak tersimpan ganda di tabel bacaan, dan 703 pesan terlambat menghasilkan fitur yang sama persis dengan data lengkap. Saat suhu seluruh ruangan dinaikkan 5~°C, tidak ada \textit{alert} yang disebabkan perubahan itu, dan ketiga model kandidat yang dilatih ulang tidak dipromosikan.
   \item Pada uji ketahanan, \textit{pod validator} dan \textit{loader} dimatikan paksa 12 kali, NATS dimulai ulang, dan jumlah replika diubah tiga kali selama \textit{stream} berjalan. Semua 33.434 pesan tetap tersimpan, urutan data per sensor tetap benar, dan tidak ada \textit{alert} ganda. Saat diberi beban, API prediksi bertambah dari 1 menjadi 4 replika dan menjawab 5.612 \textit{request} tanpa \textit{error}.
 \end{itemize}
 
