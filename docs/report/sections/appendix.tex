@@ -1,15 +1,17 @@
 \section{Cara Menjalankan}
 \label{app:jalan}
 
-Prasyarat: Docker dengan ruang disk kosong minimal 15~GB, k3d 5.x, \code{kubectl}, Terraform 1.6 atau lebih baru, \code{make}, dan \code{openssl}. Tidak ada paket Python yang dipasang di mesin \textit{host}.
+Prasyarat: Docker dengan ruang disk kosong minimal 15~GB, k3d 5.x, \code{kubectl}, Terraform 1.6 atau lebih baru, \code{make}, dan \code{openssl}. Tidak ada paket Python yang dipasang di mesin \textit{host}. Di Windows, semua perintah dijalankan dari WSL 2.
 
 \begin{lstlisting}
 make up                     # cluster, image, secret, manifest, model pertama
 make stream                 # sesi baru: titik awal acak, seed tercatat
+make session                # daftar sesi beserta session_id dan seed
 make inject CASE=C01        # pasang skenario C01 tanpa restart
 make clear                  # cabut skenario
 make check SESSION=<id>     # tabel lulus/gagal baseline + skenario di truth log
 make c11                    # kasus C11
+make stop                   # hentikan streamer
 make down                   # hapus cluster dan semua volume
 \end{lstlisting}
 
