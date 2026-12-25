@@ -4,13 +4,13 @@
 Prasyarat: Docker dengan ruang disk kosong minimal 15~GB, k3d 5.x, \code{kubectl}, Terraform 1.6 atau lebih baru, \code{make}, dan \code{openssl}. Tidak ada paket Python yang dipasang di mesin \textit{host}.
 
 \begin{lstlisting}
-make up                     # klaster, image, rahasia, manifes, model pertama
+make up                     # cluster, image, secret, manifest, model pertama
 make stream                 # sesi baru: titik awal acak, seed tercatat
 make inject CASE=C01        # pasang skenario C01 tanpa restart
 make clear                  # cabut skenario
 make check SESSION=<id>     # tabel lulus/gagal baseline + skenario di truth log
 make c11                    # kasus C11
-make down                   # hapus klaster dan semua volume
+make down                   # hapus cluster dan semua volume
 \end{lstlisting}
 
 Jumlah replika proses berpartisi diubah melalui variabel Terraform, misalnya:
@@ -18,7 +18,7 @@ Jumlah replika proses berpartisi diubah melalui variabel Terraform, misalnya:
 make deploy TF_ARGS="-var 'partitioned_replicas={validator=3,loader=3,scorer=2}'"
 \end{lstlisting}
 
-Antarmuka web tersedia di \code{grafana.localhost:8080}, \code{mlflow.localhost:8080}, \code{prefect.localhost:8080}, \code{prometheus.localhost:8080}, \code{serve.localhost:8080/docs}, dan \code{webhook.localhost:8080/received}.
+\textit{Web UI} tersedia di \code{grafana.localhost:8080}, \code{mlflow.localhost:8080}, \code{prefect.localhost:8080}, \code{prometheus.localhost:8080}, \code{serve.localhost:8080/docs}, dan \code{webhook.localhost:8080/received}.
 
 \section{Contoh \textit{Alert}}
 \label{app:alert}
@@ -37,9 +37,8 @@ Antarmuka web tersedia di \code{grafana.localhost:8080}, \code{mlflow.localhost:
 \toprule
 \textbf{Anggota} & \textbf{NIM} & \textbf{Tanggung jawab}\\
 \midrule
-Muhammad Fathur Rizky & 13523105 & [isi tanggung jawab]\\
-{[Nama Anggota 2]} & [NIM] & [isi tanggung jawab]\\
-{[Nama Anggota 3]} & [NIM] & [isi tanggung jawab]\\
+Muhammad Fathur Rizky & 13523105 & Arsitektur sistem; \textit{ingest}, kontrak data, dan pemeriksaan kualitas; fitur, label, \textit{training}, \textit{drift}, dan promosi model; \textit{scorer}, \textit{alert}, dan API prediksi; \textit{scaling}, Kubernetes, Terraform, dan CI.\\
+Ahmad Wicaksono & 13523121 & \textit{Streamer} dan skenario \textit{chaos}; pembagian data; \textit{webhook}; \textit{dashboard} Grafana; menjalankan uji dan evaluasi; laporan.\\
 \bottomrule
 \end{tabularx}
 \end{table}
