@@ -1,142 +1,136 @@
-# Architecture Decision Records — LabSense
+# Architecture Decision Records
 
-Satu entri per komponen. Format: konteks, keputusan, alternatif, alasan, konsekuensi. Semua ADR berstatus **diterima** (Desember 2026).
+One entry per component: context, decision, alternatives, reason, consequences. All entries are accepted (December 2026).
 
----
+## ADR-01 Platform: local Kubernetes with k3d and Kustomize
 
-## ADR-01 Platform: Kubernetes lokal dengan k3d dan Kustomize
+- **Context.** The system must start with one command from a clean state on a laptop with limited disk, and still behave like production: probes, restarts, rollouts and persistent volumes.
+- **Decision.** k3d (k3s in Docker) with its bundled Traefik and local-path storage. Manifests are plain YAML assembled with Kustomize (`configMapGenerator`, `secretGenerator`). Each service has its own image built from one `uv.lock` (ADR-14), plus `labsense-mlflow` for the MLflow server (ADR-09). The Prefect server uses the official image (ADR-08).
+- **Alternatives.** Docker Compose (no probes, rollouts or Jobs), kind (no bundled ingress or storage), Helm (templating is not needed for a single environment).
+- **Reason.** Kubernetes primitives map directly to the requirements: StatefulSets for stateful parts, a Job for bootstrap, readiness probes for "model not ready yet", and ConfigMap hashes for automatic rollout on configuration changes. The MLflow server is separate because no other process needs its dependencies.
+- **Consequences.** Replica counts are set per service (ADR-15). The `init` Job is immutable, so Terraform replaces it when its template changes (ADR-16). Its steps are idempotent, and retraining is guarded by the promotion rule.
 
-- **Konteks.** Spesifikasi meminta *one-command start* dari keadaan bersih di laptop dengan ruang disk terbatas, tetapi perilakunya harus mendekati produksi: *probe*, *restart*, *rollout*, dan volume persisten.
-- **Keputusan.** Kami memakai k3d (k3s di dalam Docker) beserta Traefik bawaan dan penyimpanan local-path. Manifesnya YAML biasa yang disusun dengan Kustomize (`configMapGenerator`/`secretGenerator`). Setiap servis aplikasi punya *image* sendiri dari satu `uv.lock` (ADR-14), ditambah `labsense-mlflow` khusus MLflow *server* (ADR-09). Prefect *server* memakai *image* resmi (ADR-08).
-- **Alternatif.** Docker Compose (tanpa *probe*, *rollout*, dan *Job*), kind (tanpa *ingress* dan penyimpanan bawaan), serta Helm (*templating* yang belum diperlukan untuk satu lingkungan).
-- **Alasan.** Primitif Kubernetes langsung dipakai untuk kebutuhan tugas: StatefulSet untuk komponen *stateful*, *Job* untuk *bootstrap*, *readiness probe* untuk "model belum siap", dan *hash* ConfigMap untuk *rollout* otomatis saat konfigurasi berubah. MLflow *server* dipisah karena dependensinya (Flask, SQLAlchemy, Alembic, matplotlib) tidak dibutuhkan proses lain.
-- **Konsekuensi.** Jumlah replika diatur per layanan (ADR-15). *Job* `init` bersifat *immutable* sehingga Terraform menggantinya bila *template*-nya berubah (ADR-16). Setiap langkahnya idempoten, dan pelatihan ulang dijaga oleh *gate*.
+## ADR-02 Streamer: replay with injections reloaded without restart
 
-## ADR-02 Streamer: pemutar ulang dengan injeksi yang dimuat ulang tanpa restart
-
-- **Konteks.** Spesifikasinya: kecepatan minimal 60×, titik awal acak dengan *seed* tercatat, skenario dapat diubah tanpa restart, dan ada *truth log*.
-- **Keputusan.** Servis `streamer` membaca *split* `stream` dan memilih baris awal dari `Random(seed)`. Jeda antarbaris mengikuti waktu kejadian dibagi faktor percepatan, dengan batas `max_sleep`. Berkas skenario di-*poll* setiap detik dan divalidasi dengan Pydantic. Setiap pesan yang diubah dicatat ke `truth_log`, dan setiap sesi ke `sessions`.
-- **Alternatif.** Mengirim ulang berkas mentah tanpa jeda, atau mengatur skenario lewat API HTTP.
-- **Alasan.** *Polling* berkas paling sederhana untuk pengujian langsung (`make inject` menulis lalu mengganti nama berkas secara atomik). Berkas skenario yang tidak valid ditolak, dan skenario lama tetap berlaku. Setiap injeksi punya *seed* sendiri sehingga sesi dapat diulang persis dengan `--replay`.
-- **Konsekuensi.** Waktu kejadian tetap di dalam baris, sedangkan waktu kirim ada di amplop JSON. Pesan terlambat (C09) ditahan di *heap* berdasarkan waktu data.
+- **Context.** Replay at 60x or faster, a random start with a recorded seed, scenarios that change without a restart, and a truth log.
+- **Decision.** `streamer` reads the `stream` split and picks the start line from `Random(seed)`. The gap between lines is the event-time gap divided by the speed-up, capped by `max_sleep`. The scenario file is polled every second and validated with Pydantic. Every changed message goes to `truth_log`, every session to `sessions`.
+- **Alternatives.** Sending the raw file without delays, or controlling scenarios through an HTTP API.
+- **Reason.** Polling a file is the simplest way to test a running system (`make inject` writes the file and renames it atomically). An invalid file is rejected and the previous scenario stays. Each injection has its own seed, so `--replay` repeats a session exactly.
+- **Consequences.** Event time stays inside the line, send time is in the JSON envelope. Late messages (C09) are held in a heap ordered by data time.
 
 ## ADR-03 Broker: NATS JetStream
 
-- **Konteks.** Pipeline membutuhkan urutan per sensor, DLQ dengan alasan, tidak ada data hilang saat lonjakan (C10), dan deduplikasi saat pesan dikirim ulang.
-- **Keputusan.** Kami memakai tiga *stream*: `RAW`, `CLEAN`, dan `DLQ`. Penyimpanannya berbasis berkas dengan `discard: new`. Deduplikasi memakai `Nats-Msg-Id` dengan jendela 120 detik. Subjek dipartisi menjadi 6 (`moteid % 6`). Setiap partisi memiliki satu *durable pull consumer* dengan `AckPolicy.ALL` dan `max_ack_pending` sama dengan ukuran *batch*. *Ack* dikirim hanya setelah data tersimpan. Pemilik baru sebuah partisi lebih dulu mengembalikan *consumer* ke titik *ack* terakhir (`$JS.API.CONSUMER.RESET`, NATS 2.14+), dan proses berhenti bila koneksi NATS putus.
-- **Alternatif.** Kafka (berat: KRaft dan JVM), Redpanda (lisensi BSL), RabbitMQ Streams.
-- **Alasan.** Satu *binary* kecil sudah menyediakan persistensi, *replay*, deduplikasi, dan metrik *lag*. Tanpa *reset* tersebut, `AckAll` menghilangkan data: uji *end-to-end* yang mematikan *pod* di tengah *batch* kehilangan 254 dari 27.037 pesan karena *ack* untuk pesan yang lebih baru ikut menutup *batch* yang belum tersimpan. Setelah *reset*, pesan dikirim ulang berurutan sehingga urutan per sensor tetap terjaga.
-- **Konsekuensi.** Paralelisme dibatasi 6 partisi (lihat ADR-15). `fetch()` di nats-py hanya mengembalikan pesan yang sudah tersedia. Pada aliran yang pelan, setiap *batch* hanya berisi beberapa pesan dan menghasilkan berkas Parquet yang sangat kecil. Karena itu *consumer* terus menarik pesan sampai *batch* penuh (500) atau waktu tunggu `ingest_linger` (2 detik, sekitar 2 menit data) habis.
+- **Context.** Per-sensor order, a DLQ with reasons, no loss during bursts (C10), and deduplication of resent messages.
+- **Decision.** Three streams, `RAW`, `CLEAN` and `DLQ`, file backed with `discard: new`. Deduplication uses `Nats-Msg-Id` with a 120 second window. Subjects are split into 6 partitions (`moteid % 6`), each with one durable pull consumer, `AckPolicy.ALL` and `max_ack_pending` equal to the batch size. A batch is acknowledged only after it is stored. A new partition owner first resets the consumer to its last acknowledged position (`$JS.API.CONSUMER.RESET`, NATS 2.14+), and a process exits when its NATS connection drops.
+- **Alternatives.** Kafka (KRaft and a JVM are heavy), Redpanda (BSL), RabbitMQ Streams.
+- **Reason.** One small binary provides persistence, replay, deduplication and lag metrics. Without the reset, `AckAll` can lose data: acknowledging a newer message also covers an older batch that was never stored. After the reset, messages are redelivered in order.
+- **Consequences.** Parallelism is limited to 6 partitions (ADR-15). `fetch()` in nats-py returns only what is already available, so a consumer keeps pulling until the batch is full (500) or `ingest_linger` (2 seconds, about 2 minutes of data) passes. Otherwise slow streams produce tiny Parquet files.
 
-## ADR-04 Penyimpanan mentah: Parquet di SeaweedFS (S3)
+## ADR-04 Raw storage: Parquet on SeaweedFS (S3)
 
-- **Konteks.** Data mentah harus disimpan apa adanya dan dipartisi berdasarkan waktu. MLflow juga butuh *artifact store*.
-- **Keputusan.** *Validator* menulis setiap *batch* `RAW` sebagai Parquet dengan perintah `COPY` DuckDB lewat ekstensi `httpfs`, berpartisi Hive `event_date/event_hour`, ke `s3://raw/intel-lab` di SeaweedFS. Nama berkas diambil dari nomor urut *stream*.
-- **Alternatif.** MinIO (lisensi AGPL dan mode komunitas yang dibatasi), volume berkas biasa (bukan *object store*), Iceberg (katalog tambahan).
-- **Alasan.** S3 adalah antarmuka standar. Nama berkas dari nomor urut membuat *batch* yang dikirim ulang menimpa berkasnya sendiri, bukan menggandakan isinya.
-- **Konsekuensi.** Versi data untuk pelatihan dicatat sebagai *hash* SHA-256 di parameter MLflow, bukan dengan *table format*. SDK AWS versi baru (boto3 di MLflow *server*) mengirim *checksum* sebagai *trailer* `aws-chunked`, dan SeaweedFS 3.80 menyimpan *trailer* itu sebagai isi berkas sehingga artefak rusak. `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` dan `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` di `k8s/config.env` mematikan perilaku tersebut.
+- **Context.** Raw data is kept as is and partitioned by time. MLflow also needs an artifact store.
+- **Decision.** The validator writes each `RAW` batch as Parquet with DuckDB `COPY` over `httpfs`, Hive partitioned by `event_date/event_hour`, to `s3://raw/intel-lab` on SeaweedFS. File names come from the stream sequence number.
+- **Alternatives.** MinIO (AGPL, restricted community edition), a plain volume (not an object store), Iceberg (needs a catalog).
+- **Reason.** S3 is a standard interface. Sequence-based names make a redelivered batch overwrite its own file.
+- **Consequences.** The training data version is a SHA-256 hash in the MLflow parameters rather than a table format. Recent AWS SDKs send checksums as `aws-chunked` trailers that SeaweedFS stores as file content, so `k8s/config.env` sets `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION` to `when_required`.
 
-## ADR-05 Kontrak data dan *quality gate*
+## ADR-05 Data contract and quality gate
 
-- **Konteks.** Spesifikasi meminta validasi kontrak saat *ingest*, DLQ dengan alasan, dan minimal 8 aturan kualitas dengan keputusan *pass*, *quarantine*, atau *drop*.
-- **Keputusan.** `contract.py` menetapkan kontrak (jumlah kolom, tipe, periode, dan rentang perangkat keras) yang dicek di `parse_line` saat *ingest*. Pelanggaran dikirim ke DLQ dengan alasan `R#:detail`. Sebelas aturan berurutan dicatat sebagai tabel `Rule`, dan aturan pertama yang gagal menentukan keputusan. Aturan statistik (R5–R11) dijalankan *flow* terjadwal dengan konteks satu jam sebelumnya.
-- **Alternatif.** Great Expectations atau Pandera (konsep dan dependensi tambahan untuk 11 aturan).
-- **Alasan.** Aturannya sederhana dan perlu dibaca penguji. Kontrak memakai rentang perangkat keras, bukan rentang wajar, agar pembacaan saat baterai sekarat (kerusakan alami) tetap sampai ke model. Pembacaan semacam itu dikarantina oleh R5/R7.
-- **Konsekuensi.** Data yang dikarantina tetap dinilai model, tetapi tidak pernah dipakai untuk pelatihan. Ambang aturan diubah melalui *review* kode, bukan konfigurasi.
+- **Context.** Contract validation at ingest, a DLQ with reasons, and at least 8 quality rules that decide pass, quarantine or drop.
+- **Decision.** `contract.py` defines the contract (column count, types, period, hardware ranges), checked by `parse_line` at ingest. Violations go to the DLQ as `R#:detail`. Eleven ordered rules are kept in a `Rule` table, and the first failing rule decides. Statistical rules (R5 to R11) run in the scheduled flow with one hour of earlier context.
+- **Alternatives.** Great Expectations or Pandera (extra concepts and dependencies for 11 rules).
+- **Reason.** The rules are simple and should be readable. The contract uses hardware ranges, not plausible ranges, so readings from a dying battery still reach the model. R5 and R7 quarantine them.
+- **Consequences.** Quarantined data is scored but never used for training. Thresholds change through code review, not configuration.
 
-## ADR-06 Penyimpanan bersih dan fitur: PostgreSQL 18
+## ADR-06 Clean storage and features: PostgreSQL 18
 
-- **Konteks.** Pipeline membutuhkan penyimpanan bacaan, fitur, prediksi, *alert*, dan *truth log* yang idempoten. MLflow dan Prefect juga membutuhkan basis data metadata.
-- **Keputusan.** Kami memakai satu StatefulSet PostgreSQL dengan tiga basis data: `labsense`, `mlflow`, dan `prefect`. Idempotensi diperoleh dari kunci primer dan `INSERT ... ON CONFLICT`.
-- **Alternatif.** TimescaleDB (sebagian fiturnya berlisensi TSL), DuckDB (tidak mendukung banyak penulis bersamaan), atau Feast sebagai *feature store*.
-- **Alasan.** Deduplikasi C08 dan *rerun* C11 cukup ditangani kunci primer, tanpa kode deduplikasi buatan sendiri. Tabel `alerts` sekaligus berfungsi sebagai *outbox*. Komputasi analitik *batch* (*quality gate*, agregasi fitur, dan pembacaan *split* pelatihan) dijalankan di DuckDB dengan array NumPy, tanpa pandas maupun PyArrow, agar data tidak perlu dimuat sebagai objek Python.
-- **Konsekuensi.** Fitur disimpan sebagai `jsonb` per (mote, jendela). Kolom fitur dapat ditambah tanpa migrasi, tetapi kueri analitik menjadi lebih lambat.
+- **Context.** Idempotent storage for readings, features, predictions, alerts and the truth log. MLflow and Prefect need metadata databases.
+- **Decision.** One PostgreSQL StatefulSet with three databases: `labsense`, `mlflow`, `prefect`. Idempotency comes from primary keys and `INSERT ... ON CONFLICT`.
+- **Alternatives.** TimescaleDB (some features under TSL), DuckDB (no concurrent writers), Feast as a feature store.
+- **Reason.** Primary keys cover C08 deduplication and C11 reruns without custom code. The `alerts` table doubles as an outbox. Batch analytics (quality gate, feature aggregation, reading training splits) run in DuckDB with NumPy arrays, without pandas or PyArrow, so data is never materialised as Python objects.
+- **Consequences.** Features are stored as `jsonb` per mote and window. Columns can be added without a migration, but analytical queries are slower.
 
-## ADR-07 Fitur: satu definisi untuk pelatihan dan *serving*
+## ADR-07 Features: one definition for training and serving
 
-- **Konteks.** Spesifikasinya: jendela 5 menit, minimal 4 fitur termasuk `temp_diff_nb`, definisi yang sama untuk pelatihan dan *serving*, dan *point-in-time correct*.
-- **Keputusan.** `features.build()` adalah satu-satunya definisi fitur. Fitur dihitung dengan kueri SQL di DuckDB, dengan masukan dan keluaran berupa array kolom NumPy (`fetchnumpy()`). Fiturnya: `temp_mean`, `temp_std`, `temp_range`, `hum_mean`, `volt_mean`, `n_readings`, `temp_delta`, `temp_diff_nb`, dan `hum_diff_nb`. `temp_diff_nb` adalah selisih terhadap median K = 5 tetangga terdekat yang melapor pada jendela yang sama. Model hanya memakai fitur relatif dan perilaku sensor, tanpa level absolut.
-- **Alternatif.** Rata-rata berbobot jarak (satu tetangga rusak dapat menyeret nilai), atau rata-rata seluruh ruangan.
-- **Alasan.** Median mengabaikan satu tetangga rusak. Tetangga yang diam dilewati sehingga C06 tidak memicu *alert*. Tanpa level absolut, ruangan yang menghangat (C05) tidak terlihat sebagai kerusakan. `build()` hanya membaca data yang diberikan. Pelatihan ulang memfilter bacaan dengan `ingested_at <= as_of` dan mencatat `as_of` di MLflow.
-- **Konsekuensi.** Pembacaan terlambat (C09) memperbarui jendela miliknya saat *flow* berikutnya berjalan. *Serving* menunggu *watermark* (`lateness`) sebelum menilai sebuah jendela.
-- **Tetangga harus masuk akal.** Tetangga dipakai bila rata-rata suhunya berada dalam rentang R5 (−10 sampai 60 °C) dan selisihnya dari median ruangan pada jendela yang sama paling banyak 15 °C. Pada uji pertama, tiga dari lima tetangga *mote* 14 membaca sekitar 120 °C karena baterainya habis sehingga median tetangga ikut naik dan *mote* 14 yang sehat menerima *alert*. Pada uji C05 berikutnya, kenaikan 5 °C mendorong sensor rusak melewati batas tetap 60 °C sehingga susunan tetangga berubah. Batas relatif tidak berubah ketika seluruh ruangan menghangat; 99,99% jendela sensor sehat berada dalam 12,6 °C dari median ruangan. Tegangan tidak dipakai sebagai filter karena pada 22 Maret 96% jendela berada di bawah 2,4 V.
+- **Context.** 5 minute windows, at least 4 features including `temp_diff_nb`, one definition for training and serving, point-in-time correct.
+- **Decision.** `features.build()` is the only definition, computed with DuckDB SQL over NumPy columns: `temp_mean`, `temp_std`, `temp_range`, `hum_mean`, `volt_mean`, `n_readings`, `temp_delta`, `temp_diff_nb`, `hum_diff_nb`. `temp_diff_nb` is the difference from the median of the 5 nearest neighbours reporting in the same window. The model uses only relative and behavioural features, no absolute levels.
+- **Alternatives.** Distance-weighted mean (one faulty neighbour can pull the value), or the mean of the whole room.
+- **Reason.** A median ignores one faulty neighbour. Silent neighbours are skipped, so C06 raises no alert. Without absolute levels, a warming room (C05) does not look like a fault. `build()` reads only the data it is given. Retraining filters readings with `ingested_at <= as_of` and logs `as_of` to MLflow.
+- **Plausible neighbours.** A neighbour is used only if its mean temperature is within the R5 range (-10 to 60 °C) and at most 15 °C from the room median of that window. A sensor with a dead battery reads about 120 °C and would otherwise drag the median. The limit is relative, so it does not change when the whole room warms; 99.99% of healthy windows are within 12.6 °C of the median. Voltage is not used as a filter because late in the dataset most windows are below 2.4 V.
+- **Consequences.** A late reading (C09) updates its own window on the next flow run. Serving waits for the watermark (`lateness`) before scoring a window.
 
-## ADR-08 Orkestrasi: Prefect 3
+## ADR-08 Orchestration: Prefect 3
 
-- **Konteks.** Urutannya *quality* → fitur → *drift* → *retrain*/*gate*. Setiap langkah harus idempoten, kegagalan harus memicu notifikasi, dan waktu data berjalan 60× lebih cepat daripada waktu dinding.
-- **Keputusan.** Satu *flow* `pipeline` dijalankan dengan `flow.serve(interval=...)`. Rentang waktu data `[start, end)` menjadi parameter: dari *watermark* `processed_until` pada jadwal, atau diisi manual untuk *backfill*. Setiap *task* punya `retries=2`. *Hook* `on_failure` mengirim notifikasi ke *webhook*. Parameter `fail_step` dipakai untuk C11.
-- **Alternatif.** Airflow (berat, dan model *logical date*-nya berbasis waktu dinding), Dagster (lebih banyak konsep), Temporal (mesin *durable execution* tanpa antarmuka *data run*).
-- **Alasan.** Rentang waktu data sebagai parameter cocok dengan aliran yang dipercepat. Percabangan *drift* → *retrain* cukup berupa `if` biasa. Prefect hanya butuh dua *pod*.
-- **Konsekuensi.** *Watermark* disimpan di tabel `pipeline_state` dan hanya bergerak maju. Pelatihan ulang dibatasi `retrain_cooldown` dalam waktu data. `flow.serve` memakai `global_limit=1`: tanpa batas ini, tiga *run* yang tertunda berjalan bersamaan, masing-masing melatih ulang model, dan *pod* kehabisan memori. `pause_on_shutdown=False` dipakai karena *rolling restart* menghentikan *pod* lama setelah *pod* baru aktif; nilai bawaannya menjeda *deployment* sehingga jadwal berhenti.
-- **Paket Prefect, dipilih seperlunya.** Servis `pipeline` dan `chaos` hanya memasang `prefect-client`. Isinya `@flow`/`@task`, *Runner* untuk `flow.serve`, dan `run_deployment`, tanpa *server*, CLI, SQLAlchemy, Alembic, maupun asyncpg. Prefect *server* berjalan dari *image* resmi `prefecthq/prefect:3.9.6-python3.14` yang sudah membawa asyncpg untuk Postgres. Prefect menganjurkan versi klien sama dengan atau lebih tua dari *server* sehingga kedua paket itu membatasi `prefect-client` ke `>=3.9.6,<3.10`. CLI `prefect` hanya tersedia di *pod* *server*.
+- **Context.** Quality, features, drift, then retrain and promote. Every step must be idempotent, failures must notify, and data time runs 60x faster than wall time.
+- **Decision.** One `pipeline` flow run by `flow.serve(interval=...)`. The data-time range `[start, end)` is a parameter, taken from the `processed_until` watermark on schedule or set by hand for a backfill. Quality, feature and drift tasks have `retries=2`. An `on_failure` hook notifies the webhook. A `fail_step` parameter drives C11.
+- **Alternatives.** Airflow (heavy, logical dates based on wall time), Dagster (more concepts), Temporal (no data-run interface).
+- **Reason.** A data-time parameter fits an accelerated stream, the drift branch is a plain `if`, and Prefect needs only two pods.
+- **Consequences.** The watermark lives in `pipeline_state` and only moves forward. Retraining is limited by `retrain_cooldown` in data time. `flow.serve` uses `global_limit=1`, otherwise delayed runs train in parallel and run out of memory. `pause_on_shutdown=False` keeps the schedule active during a rolling restart.
+- **Packages.** `pipeline` and `chaos` install only `prefect-client`; the server runs from `prefecthq/prefect:3.9.6-python3.14`. The client is pinned to `>=3.9.6,<3.10` so it is never newer than the server.
 
-## ADR-09 Pelatihan dan *registry*: scikit-learn + MLflow
+## ADR-09 Training and registry: scikit-learn and MLflow
 
-- **Konteks.** Spesifikasi meminta pelacakan, registrasi kandidat/produksi/arsip, dan F1 *canary* sebagai *gate*.
-- **Keputusan.** Model berupa `HistGradientBoostingClassifier` dengan `moteid` kategorikal dan dukungan NaN bawaan. Model menerima matriks NumPy langsung dari DuckDB, dan *split* `.txt.gz` dibaca serta divalidasi kontraknya oleh `read_csv` DuckDB. Labelnya berasal dari kerusakan sintetis yang disuntikkan, yaitu *offset*, *spike*, dan *drift* dengan deviasi minimal 2 °C, ditambah kerusakan alami (`temp_mean` > 60 °C). Pergeseran global dan derau global disuntikkan sebagai contoh negatif. Ambang dipilih dari F1 maksimum pada *val*. Model lolos *gate* bila F1 *canary* ≥ max(0,6; F1 juara − 0,01). Registri memakai alias `production`/`candidate` dan *tag* `status`.
-- **Alternatif.** Isolation Forest atau metode tanpa label lain (menandai setiap pola langka, termasuk perubahan seluruh ruangan), serta pembelajaran mendalam (berlebihan untuk 7 fitur).
-- **Alasan.** Pembagian *split* berdasarkan waktu (train 28/2–9/3, val 10–13/3, canary 14–16/3, stream 17–23/3) mencegah kebocoran. *Seed* injeksi tetap sehingga setiap model dinilai pada *canary* yang identik.
-- **Evaluasi lanjutan** (`uv run python scripts/evaluate.py`; lima *seed* injeksi, satu gangguan per uji, aturan *alert* produksi). Model ini mendeteksi offset 3–6 °C, lonjakan, dan *drift* pada 86–100% uji (rata-rata), dan hampir tidak memberi *alert* akibat derau, ruangan menghangat, atau sensor mati. Kelemahannya: offset 1–2 °C, sensor macet, dan sensor berderau hanya terdeteksi 14–24%. Tanpa injeksi, sensor yang dianggap sehat masih memicu sekitar 6 *alert* per hari di *canary* dan 20 di `stream`; datanya tidak berlabel sehingga belum diketahui berapa yang benar-benar palsu. Ambang dari F1 *val* juga tidak stabil (0,04–0,54 antar-*seed*). Injeksi latih yang lebih jarang dan fitur riwayat sudah dicoba dan tidak konsisten lebih baik.
-- **Konsekuensi.** Versi lama tetap terdaftar dengan `status=archived`, jadi *rollback* cukup dengan memindahkan satu alias. MLflow 3.18 menyimpan model sklearn dalam format skops dan memuat format apa pun hanya bila `MLFLOW_ALLOW_MODEL_CODE_EXECUTION` mengizinkan sehingga variabel itu diset eksplisit di *pod* `serve` dan `scorer`. Format *registry* (alias, *tag* `status`, parameter `threshold`, artefak `feature_stats.json` dan `reference.json`) ditulis dan dibaca di satu modul, `registry` di pustaka bersama `common`.
-- **Paket MLflow, dipilih seperlunya.**
-  - *Klien* (servis yang memuat atau mendaftarkan model): `mlflow-skinny`. Isinya klien *tracking* dan *registry* serta *flavor* sklearn. *Flavor* sklearn membutuhkan pandas, scikit-learn, dan skops; ketiganya dikumpulkan di *extra* `registry` milik `common` sehingga hanya servis yang memuat model yang memasangnya. Kode aplikasi sendiri tidak memakai pandas. Klien tidak butuh boto3 karena artefak diunggah dan diunduh lewat *proxy* HTTP *server* (`mlflow-artifacts:/`), dan hanya *pod* MLflow yang memegang kredensial S3.
-  - *Server*: *image* `labsense-mlflow` dari *dependency group* `mlflow-server` berisi `mlflow` lengkap (aplikasi *server*, SQLAlchemy dan Alembic untuk skemanya sendiri), `psycopg[binary]` untuk `postgresql+psycopg://`, dan `boto3` untuk `--artifacts-destination s3://`. *Image* resmi `mlflow:v3.18.0` tidak punya *driver* Postgres maupun boto3, sedangkan `-full` menambah *extra* Azure, GenAI, *gateway*, *auth*, MySQL, dan MSSQL yang tidak kita pakai.
-  - *Server* berjalan dengan satu *worker* (bawaan 4) karena *registry* hanya menerima beberapa permintaan per menit. `--serve-artifacts` tidak ditulis karena sudah aktif secara bawaan.
+- **Context.** Run tracking, candidate, production and archived states, and canary F1 as the promotion criterion.
+- **Decision.** `HistGradientBoostingClassifier` with categorical `moteid` and native NaN support, fed NumPy matrices from DuckDB. Splits are read and contract checked with DuckDB `read_csv`. Labels come from injected synthetic faults (offset, spike, drift of at least 2 °C) and natural faults (`temp_mean` above 60 °C); room-wide shifts and noise are injected as negatives. The threshold maximises F1 on `val`. A model is promoted when canary F1 is at least max(0.6, champion F1 - 0.01). The registry uses the `production` and `candidate` aliases and a `status` tag.
+- **Alternatives.** Isolation Forest or other unlabeled methods (they flag every rare pattern, including a room-wide change), deep learning (too much for 7 features).
+- **Reason.** Time-based splits (train 28 Feb to 9 Mar, val 10 to 13 Mar, canary 14 to 16 Mar, stream 17 to 23 Mar) prevent leakage. Fixed injection seeds mean every model is judged on the same canary.
+- **Offline evaluation** (`uv run python scripts/evaluate.py`; five injection seeds, one fault per trial, the production alert rule). Offsets of 3 to 6 °C, spikes and drift are detected in 86 to 100% of trials on average, with almost no alerts from noise, room warming or silent sensors. Offsets of 1 to 2 °C, stuck values and noisy sensors are detected in only 14 to 24%. With nothing injected, sensors considered healthy still raise about 6 alerts a day on `canary` and 20 on `stream`; the data is unlabeled, so the share of false alerts is unknown. The F1 threshold varies from 0.04 to 0.54 between seeds. Sparser training injections and history features were tried and were not consistently better.
+- **Consequences.** Old versions stay registered as `archived`, so a rollback moves one alias. MLflow 3.18 stores sklearn models as skops and loads them only when `MLFLOW_ALLOW_MODEL_CODE_EXECUTION` allows it, which `serve` and `scorer` set explicitly. The registry format (aliases, `status` tag, `threshold` parameter, `feature_stats.json`, `reference.json`) is read and written in one module, `common.registry`.
+- **Packages.** Services use `mlflow-skinny`; pandas, scikit-learn and skops are an extra (`common[registry]`) installed only where a model is loaded. Artifacts go through the server proxy (`mlflow-artifacts:/`), so only the MLflow pod holds S3 credentials. The server image is built from the `mlflow-server` dependency group (`mlflow`, `psycopg[binary]`, `boto3`) and runs one worker. The official image lacks the Postgres driver and boto3, and `-full` adds extras the project does not use.
 
-## ADR-10 *Serving*, *scorer*, dan aturan *alert*
+## ADR-10 Serving, scorer and alert rule
 
-- **Konteks.** Layanan harus mengembalikan `fault_score` dan `is_fault`, mengekspos metrik, dan mengirim *alert* *webhook* dengan isi lengkap. Aturan *alert* harus memperhitungkan kompresi waktu.
-- **Keputusan.** Ada dua proses terpisah. `serve` adalah API FastAPI tanpa *state* (`/predict`, `/healthz`, `/metrics`). `scorer` adalah *loop* yang menilai setiap jendela yang sudah tertutup, menyimpan prediksi, dan membuat *alert*. Keduanya memuat model lewat `registry.ProductionModel` dan memeriksa alias `production` setiap `model_poll` (10 detik) sehingga promosi dan *rollback* terbawa tanpa perintah *reload*. *Alert* dibuat setelah 3 jendela rusak berturut-turut, dengan *cooldown* 1 jam. Keduanya diukur dalam **waktu data** (`window_start`), bukan waktu dinding. Isi *alert*: `moteid`, lokasi, waktu, `fault_score`, fitur yang menyimpang (|z| ≥ 3 terhadap statistik pelatihan), dan versi model. *Alert* disimpan dulu ke tabel `alerts` lalu dikirim ulang sampai *webhook* menerimanya (*outbox*).
-- **Alternatif.** Alertmanager dengan aturan PromQL berbasis waktu dinding (maknanya berubah bila percepatan berubah). Satu proses yang menggabungkan API dan *loop* (rancangan awal), yang membuat API tidak bisa diperbanyak replikanya. Endpoint `/reload` yang dipanggil *flow* setelah promosi, yang membuat *gate* harus tahu siapa saja pemakai model.
-- **Alasan.** Aturan berbasis waktu data tetap bermakna sama pada kecepatan 60× maupun 600× (C10). *Outbox* mencegah *alert* hilang saat *webhook* mati.
-- **Konsekuensi.** API diperbanyak oleh *autoscaler* (1–4 replika). `scorer` dapat dijalankan dengan beberapa replika; setiap replika hanya menilai dan membuat *alert* untuk partisinya (ADR-15). Model baru terpakai paling lambat `model_poll` setelah promosi, yaitu ±10 menit waktu data pada kecepatan 60×.
+- **Context.** Return `fault_score` and `is_fault`, expose metrics, send webhook alerts with a full payload, and account for time compression.
+- **Decision.** Two processes. `serve` is a stateless FastAPI app (`/predict`, `/healthz`, `/metrics`). `scorer` loops over closed windows, stores predictions and creates alerts. Both load the model through `registry.ProductionModel` and check the `production` alias every `model_poll` (10 seconds), so promotion and rollback need no reload call. An alert needs 3 faulty windows in a row, with a 1 hour cooldown, both measured in data time. The payload holds `moteid`, location, time, `fault_score`, deviating features (|z| of 3 or more against training statistics) and model version. Alerts are written to the `alerts` table first and resent until the webhook accepts them.
+- **Alternatives.** Alertmanager with wall-time PromQL rules (their meaning changes with the speed-up), one process for API and loop (the API could not be replicated), a `/reload` endpoint called by the flow (the flow would need to know every consumer of the model).
+- **Reason.** Data-time rules mean the same at 60x and at 600x (C10), and the outbox survives a webhook outage.
+- **Consequences.** The API is autoscaled from 1 to 4 replicas. `scorer` can run several replicas, each owning its partitions (ADR-15). A new model is used at most `model_poll` after promotion, about 10 minutes of data time at 60x.
 
-## ADR-11 Deteksi *drift* dan putaran pelatihan ulang
+## ADR-11 Drift detection and retraining
 
-- **Konteks.** *Drift* harus memicu pelatihan ulang, promosi hanya boleh lewat *gate*, dan model lama harus disimpan untuk *rollback*.
-- **Keputusan.** Fitur 24 jam terakhir (waktu data) dibandingkan dengan sampel referensi model produksi (`reference.json` di MLflow) per fitur. Sebuah fitur dianggap *drift* bila PSI > 0,2 **dan** statistik KS > 0,1. Hasilnya disimpan ke `drift_reports`. Bila ada *drift*, model dilatih ulang dengan data 3 hari terakhir yang lolos *quality gate*, tanpa jendela yang ditandai rusak, lalu dinilai *gate*.
-- **Alternatif.** Evidently atau NannyML (dependensi besar untuk dua statistik), atau hanya KS (terlalu sensitif pada sampel besar).
-- **Alasan.** PSI mengukur besar pergeseran, sedangkan KS memastikan pergeseran itu tidak kebetulan. Fitur absolut (`temp_mean`) ikut dipantau sehingga C05 terdeteksi sebagai *drift* walaupun model tidak menganggapnya kerusakan.
-- **Konsekuensi.** Pelatihan ulang dibatasi `retrain_cooldown`. Ambang PSI/KS dapat dikonfigurasi lewat `k8s/config.env`.
+- **Context.** Drift triggers retraining, promotion goes only through the canary rule, and old models are kept for rollback.
+- **Decision.** Features of the last 24 hours of data are compared per feature with the production model's reference sample (`reference.json`). A feature has drifted when PSI is above 0.2 and the KS statistic is above 0.1. Results go to `drift_reports`. On drift, the model is retrained on the last 3 days of data that passed quality checks, excluding windows flagged as faulty, then checked for promotion.
+- **Alternatives.** Evidently or NannyML (large dependencies for two statistics), KS alone (too sensitive on large samples).
+- **Reason.** PSI measures the size of a shift and KS confirms it is not chance. Absolute features such as `temp_mean` are monitored, so C05 shows up as drift although the model does not treat it as a fault.
+- **Consequences.** Retraining is limited by `retrain_cooldown`. PSI and KS thresholds are set in `k8s/config.env`.
 
-## ADR-12 *Monitoring*: Prometheus + Grafana
+## ADR-12 Monitoring: Prometheus and Grafana
 
-- **Konteks.** Pipeline harus mengekspos metrik dan dapat diamati selama demo dan pengujian chaos.
-- **Keputusan.** Prometheus mengambil metrik dari `ingest` (pesan, DLQ per alasan, *lag*), `scorer` (jendela dinilai, kerusakan per *mote*, *alert*, durasi penilaian, versi model, *watermark*), `serve` (latensi `/predict`, versi model), dan prometheus-nats-exporter. Grafana disiapkan lewat berkas *provisioning*: sumber data Prometheus dan PostgreSQL serta dasbor LabSense.
-- **Alternatif.** Stack Grafana LGTM lengkap (berlebihan), atau dasbor buatan sendiri.
-- **Alasan.** Kedua alat itu standar industri dan dapat dikonfigurasi deklaratif.
-- **Konsekuensi.** Data Prometheus disimpan di `emptyDir` sehingga hilang bila *pod* dijalankan ulang, keterbatasan yang disengaja.
+- **Context.** The pipeline exposes metrics and can be watched during the demo and chaos tests.
+- **Decision.** Prometheus scrapes `ingest` (messages, DLQ by reason, lag), `scorer` (windows scored, faults per mote, alerts, scoring time, model version, watermark), `serve` (`/predict` latency, model version) and the NATS exporter. Grafana is provisioned from files with Prometheus and PostgreSQL data sources and the LabSense dashboard.
+- **Alternatives.** The full Grafana LGTM stack (more than needed), a custom dashboard.
+- **Reason.** Both are standard tools with declarative configuration.
+- **Consequences.** Prometheus data is in `emptyDir` and is lost when the pod restarts.
 
 ## ADR-13 CI: GitLab CI
 
-- **Konteks.** Repositori dikumpulkan di grup GitLab.
-- **Keputusan.** *Pipeline* punya dua tahap. Tahap `check` menjalankan `lint` (`ruff format --check`, `ruff check`, `ty check`) dan `test` (`pytest`), keduanya setelah `uv sync --locked`. Tahap `build` membangun satu *image* per servis lewat *matrix*, ditambah *image* MLflow, dengan Docker-in-Docker, lalu mendorongnya ke *registry* proyek pada cabang utama.
-- **Alternatif.** GitHub Actions (tidak berjalan di GitLab tempat repositori dikumpulkan), atau menjalankan `make lint` dan `make test` secara manual (mudah terlewat).
-- **Alasan.** `--locked` memastikan `uv.lock` selaras dengan semua `pyproject.toml` di *workspace*, dan *image* yang dibangun CI sama dengan yang dipakai `make up`. *Matrix* membangun *image* secara paralel dan menunjukkan servis mana yang gagal.
-- **Konsekuensi.** Uji yang membutuhkan infrastruktur (NATS, Postgres, MLflow) tidak dijalankan di CI, melainkan lewat `make check` di klaster.
+- **Context.** The repository is submitted in a GitLab group.
+- **Decision.** Two stages. `check` runs `lint` (`ruff format --check`, `ruff check`, `ty check`) and `test` (`pytest`) after `uv sync --locked`. `build` builds one image per service in a matrix, plus the MLflow image, with Docker-in-Docker, and pushes from the default branch.
+- **Alternatives.** GitHub Actions (does not run where the repository is submitted), running `make lint` and `make test` by hand.
+- **Reason.** `--locked` keeps `uv.lock` in step with every `pyproject.toml`, CI builds the same images as `make up`, and the matrix shows which service failed.
+- **Consequences.** Tests that need infrastructure (NATS, Postgres, MLflow) run on the cluster with `make check`, not in CI.
 
-## ADR-14 Pengemasan: *uv workspace* dan satu *image* per servis
+## ADR-14 Packaging: uv workspace and one image per service
 
-- **Konteks.** Proses aplikasi berbeda jauh kebutuhannya: `webhook` cukup FastAPI dan psycopg, sedangkan `training` membutuhkan scikit-learn, DuckDB, dan MLflow. Semua proses tetap harus memakai versi pustaka yang sama.
-- **Keputusan.** Kode disusun sebagai *uv workspace* dengan satu `uv.lock`. Pustaka bersama `common` (kontrak, fitur, konfigurasi, format *registry*, *sharding*, aturan *alert*) dipakai oleh delapan paket servis: `streamer`, `ingest`, `pipeline`, `training`, `scorer`, `serving`, `webhook`, dan `chaos`. Setiap servis mencantumkan hanya dependensi yang diimpornya dan dibangun menjadi *image* sendiri dengan `uv sync --package <servis> --frozen`. Servis tidak mengimpor servis lain, kecuali `pipeline` yang memanggil `training.retrain`. Server MLflow memakai *image* terpisah dari *dependency group* `mlflow-server`.
-- **Alternatif.** Satu *image* untuk semua proses (lebih sedikit *image*, tetapi setiap *pod* membawa seluruh pustaka ML), atau dua *image* (ringan dan ML) dengan *dependency group* uv.
-- **Alasan.** *Image* kecil lebih cepat diimpor dan ditarik *node* baru, dan batas dependensi per servis terlihat jelas di `pyproject.toml`-nya. Satu *lockfile* menjamin semua *image* memakai versi pustaka yang sama sehingga fitur yang dihitung saat pelatihan dan saat *serving* tetap identik (ADR-07).
-- **Konsekuensi.** Ada sembilan *image* yang dibangun dan diimpor ke klaster, dan *layer* dasar Python yang sama hanya disimpan sekali per *node*. Perubahan pada `common` membangun ulang semua *image* yang memakainya. CI membangun *image* lewat *matrix* per servis (ADR-13).
+- **Context.** `webhook` needs only FastAPI and psycopg, `training` needs scikit-learn, DuckDB and MLflow, yet all must use the same library versions.
+- **Decision.** A uv workspace with one `uv.lock`. The shared library `common` (contract, features, configuration, registry format, sharding, alert rule) is used by eight service packages: `streamer`, `ingest`, `pipeline`, `training`, `scorer`, `serving`, `webhook`, `chaos`. Each lists only what it imports and is built with `uv sync --package <service> --frozen`. Services do not import each other, except `pipeline`, which calls `training.retrain`. The MLflow server has its own image.
+- **Alternatives.** One image for everything (every pod carries the ML libraries), or two images with dependency groups.
+- **Reason.** Small images import faster and dependencies are visible per service. One lockfile keeps features identical in training and serving (ADR-07).
+- **Consequences.** Nine images are built and imported. A change in `common` rebuilds every image that uses it.
 
-## ADR-15 Penskalaan: partisi per sensor dan kunci kepemilikan
+## ADR-15 Scaling: per-sensor partitions and ownership locks
 
-- **Konteks.** Spesifikasi mensyaratkan urutan per sensor. Pada Kubernetes, jumlah replika dapat berubah kapan saja, dan dua *pod* dapat hidup bersamaan saat *rolling update*.
-- **Keputusan.** `validator`, `loader`, dan `scorer` berbentuk *StatefulSet*. Replika ke-*i* memiliki partisi *i*, *i*+*n*, dan seterusnya. Sebelum bekerja, replika mengambil *advisory lock* sesi PostgreSQL untuk setiap partisinya. `serve` diskalakan oleh *HorizontalPodAutoscaler*, `webhook` menyimpan penerimaan di PostgreSQL, dan `streamer` memakai kunci yang sama agar replika kedua hanya menunggu.
-- **Alternatif.** *Competing consumers* dengan `AckExplicit` (urutan per sensor hilang). Pemilihan *leader* lewat *Lease* Kubernetes (butuh klien dan hak akses tambahan). Kafka dengan *consumer group* (lihat ADR-03).
-- **Alasan.** Partisi mempertahankan urutan. Kunci dilepas otomatis saat koneksi putus sehingga *pod* pengganti langsung mengambil alih tanpa dua pemilik sekaligus.
-- **Konsekuensi.** Paralelisme paling banyak 6. Mengubah jumlah replika menggulirkan ulang *StatefulSet*. PostgreSQL, NATS, SeaweedFS, dan server Prefect masih satu *instance*: klaster ini hanya satu *node* dengan memori terbatas sehingga replika tambahan tidak melindungi dari kegagalan *node*. Pada klaster beberapa *node*, jalur peningkatannya adalah CloudNativePG, JetStream R3, dan replikasi SeaweedFS.
+- **Context.** Per-sensor order is required, while replicas can change at any time and two pods can overlap during a rolling update.
+- **Decision.** `validator`, `loader` and `scorer` are StatefulSets. Replica *i* of *n* owns partitions *i*, *i*+*n* and so on, and takes a PostgreSQL session advisory lock for each before working. `serve` is scaled by a HorizontalPodAutoscaler, `webhook` stores deliveries in PostgreSQL, and `streamer` uses the same kind of lock so a second replica only waits.
+- **Alternatives.** Competing consumers with `AckExplicit` (order is lost), leader election with Kubernetes Leases (extra client and permissions), Kafka consumer groups (ADR-03).
+- **Reason.** Partitions keep order, and a lock is released when its connection drops, so a replacement takes over without two owners.
+- **Consequences.** At most 6 replicas are useful, and changing the count restarts the StatefulSet. PostgreSQL, NATS, SeaweedFS and the Prefect server are single instances on one node. On a multi-node cluster the path is CloudNativePG, JetStream with 3 replicas and SeaweedFS replication.
+- **Resources.** Requests and limits come from peak memory measured under the C05 and C10 loads. Only CPU requests are set, to avoid throttling. Training peaks at about 1.2 GiB, so the `init` Job and `flows` pod are limited to 2 GiB. The unused GenAI workers of the MLflow server are disabled, which keeps it near 0.5 GiB.
 
-- **Ukuran sumber daya.** *Requests* dan *limits* diambil dari puncak memori yang diukur di bawah beban C05 dan C10. CPU hanya diberi *request* agar tidak di-*throttle*. Pelatihan memuncak sekitar 1,2 GiB sehingga Job `init` dan *pod* `flows` diberi batas 2 GiB. Server MLflow turun dari sekitar 2,2 GiB menjadi 0,5 GiB setelah *worker* tugas GenAI yang tidak dipakai dimatikan.
+## ADR-16 Infrastructure as code: Terraform
 
-## ADR-16 *Infrastructure as code*: Terraform
-
-- **Konteks.** Pembuatan klaster, *image*, dan manifes harus dapat diulang, dan jumlah replika harus dinyatakan secara deklaratif.
-- **Keputusan.** `infra/cluster` membuat klaster k3d dan mengimpor *image*. `infra/app` menerapkan `k8s/` lewat *provider* `kbst/kustomization`, dengan variabel jumlah replika. Dipisah dua karena *provider* membutuhkan *kubeconfig* yang baru ada setelah klaster dibuat.
-- **Alternatif.** `kubectl apply -k` lewat `make` saja. *Provider* `hashicorp/kubernetes` (manifes harus ditulis ulang). Helm.
-- **Alasan.** `k8s/` tetap satu-satunya sumber manifes, dan setiap objek tercatat di *state* sehingga perubahan terlihat di `terraform plan`. Karena *tag image* tetap, `infra/app` menempelkan *hash* kode sebagai anotasi agar *pod* digulirkan ulang setelah kode berubah.
-- **Konsekuensi.** Terraform berlisensi BSL, sebuah pengecualian dari aturan *open source* proyek. Berkas HCL hanya memakai fitur yang juga ada di OpenTofu. *Provider* `kbst` adalah pihak ketiga dan versinya dikunci. k3d tidak memiliki *provider* resmi sehingga dijalankan lewat `local-exec`. *Provider* menghapus Job tanpa *pod*-nya sehingga `make deploy` lebih dulu menghapus Job `init` yang belum selesai. *State* lokal berisi nilai *Secret* dan tidak di-*commit*.
+- **Context.** Cluster, images and manifests must be reproducible, with replica counts declared.
+- **Decision.** `infra/cluster` creates the k3d cluster and imports images. `infra/app` applies `k8s/` through the `kbst/kustomization` provider with replica variables. They are separate because the provider needs a kubeconfig that exists only after the cluster does.
+- **Alternatives.** Only `kubectl apply -k` from `make`, the `hashicorp/kubernetes` provider (manifests rewritten in HCL), Helm.
+- **Reason.** `k8s/` stays the single source of manifests, and every object is in state, so changes show in `terraform plan`. Image tags are fixed, so `infra/app` adds a source hash annotation to restart pods after code changes.
+- **Consequences.** Terraform is under BSL, an exception to the otherwise open source stack; the HCL uses only features OpenTofu also has. The `kbst` provider is third party and pinned. k3d has no official provider, so it runs through `local-exec`. The provider deletes a Job without its pods, so `make deploy` first removes an unfinished `init` Job. Local state holds Secret values and is not committed.

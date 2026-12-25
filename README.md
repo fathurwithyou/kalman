@@ -24,7 +24,7 @@ rule. Prometheus and Grafana collect the metrics.
 
 ## Deliverables
 
-- [Laporan](docs/laporan.pdf)
+- [Report](docs/report.pdf) (in Indonesian)
 - [Architecture Decision Records](docs/adr.md)
 
 ## Requirements

@@ -6,7 +6,7 @@ dataset.zip
 # Only the deliverables under docs/ are tracked
 docs/*
 !docs/adr.md
-!docs/laporan.pdf
+!docs/report.pdf
 
 # Secrets (k8s/secrets.env.example is the template)
 .env
