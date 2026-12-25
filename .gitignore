@@ -3,7 +3,7 @@ data/raw/
 data/connectivity.txt
 dataset.zip
 
-# Documentation and agent files stay local: only the README and the ADR ship
+# Local notes stay untracked; README and ADR ship
 docs/*
 !docs/adr.md
 reports/
