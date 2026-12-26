@@ -32,8 +32,8 @@ def test_duckdb_read_split_respects_since_cutoff_and_quality():
         "qc_status",
         "qc_reason",
     }
-    assert min(features.to_py(tbl["event_ts"])) >= cutoff
-    assert set(features.to_py(tbl["qc_status"])) <= {"pass", "quarantine", "drop"}
+    assert min(tbl["event_ts"].tolist()) >= cutoff
+    assert set(tbl["qc_status"].tolist()) <= {"pass", "quarantine", "drop"}
 
 
 def test_duckdb_hive_parquet_archive_round_trip(tmp_path, monkeypatch):

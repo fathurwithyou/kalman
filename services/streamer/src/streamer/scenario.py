@@ -10,7 +10,7 @@ MOTEID, TEMP, HUMIDITY = (
     FIELDS.index(f) for f in ("moteid", "temperature", "humidity")
 )
 
-MUTATING = {"offset", "spike", "drift", "noise", "global_drift", "stop", "corrupt"}
+MUTATING = {"offset", "spike", "drift", "noise", "stop", "corrupt"}
 CORRUPTIONS = {
     "missing_field": (HUMIDITY, ""),
     "non_numeric": (TEMP, "NaN?"),
@@ -25,7 +25,6 @@ class Injection(BaseModel):
         "spike",
         "drift",
         "noise",
-        "global_drift",
         "stop",
         "corrupt",
         "duplicate",
@@ -34,7 +33,6 @@ class Injection(BaseModel):
     ]
     target: list[int] | Literal["all"] = "all"
     magnitude: float = 0.0
-    start_after: timedelta = timedelta(0)
     duration: timedelta = timedelta(hours=1)
     probability: float = 1.0
     seed: int = 0
@@ -43,7 +41,7 @@ class Injection(BaseModel):
     _done: bool = PrivateAttr(default=False)
 
     def arm(self, now: datetime) -> None:
-        self._start, self._done = now + self.start_after, False
+        self._start, self._done = now, False
         self._rng.seed(self.seed)
 
     def active(self, ts: datetime | None) -> bool:
@@ -85,7 +83,7 @@ class Injection(BaseModel):
                 temp += self.magnitude
             case "spike" if self._rng.random() < self.probability:
                 temp += self.magnitude
-            case "drift" | "global_drift":
+            case "drift":
                 temp += self.magnitude * ((ts - self._start) / self.duration)
             case "noise":
                 temp += self._rng.gauss(0, self.magnitude)

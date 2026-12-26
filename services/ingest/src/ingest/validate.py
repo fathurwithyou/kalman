@@ -19,15 +19,8 @@ DLQ_REASONS = Counter(
 
 
 def _write_archive(rows: list[dict]) -> None:
-    cols = {
-        "msg_id": np.array([r["msg_id"] for r in rows], dtype=object),
-        "stream_seq": np.array([r["stream_seq"] for r in rows], dtype=np.int64),
-        "sent_at": np.array([r["sent_at"] for r in rows], dtype=object),
-        "received_at": np.array([r["received_at"] for r in rows], dtype=object),
-        "line": np.array([r["line"] for r in rows], dtype=object),
-        "event_date": np.array([r["event_date"] for r in rows], dtype=object),
-        "event_hour": np.array([r["event_hour"] for r in rows], dtype=object),
-    }
+    cols = {k: np.array([r[k] for r in rows], dtype=object) for k in rows[0]}
+    cols["stream_seq"] = cols["stream_seq"].astype(np.int64)
     pattern = f"part-{rows[0]['stream_seq']}-{rows[-1]['stream_seq']}-"
     con, raw_base = s3_connect(settings.raw_uri)
     with con:

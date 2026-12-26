@@ -112,14 +112,8 @@ async def run(
         seed, start_line, speedup, source = row
     split_path = settings.data_dir / "splits" / f"{source}.txt.gz"
     if start_line is None:
-        manifest_path = settings.data_dir / "splits" / "manifest.json"
-        if manifest_path.exists() and source in (
-            manifest := json.loads(manifest_path.read_text())
-        ):
-            total_lines = int(manifest[source]["rows"])
-        else:
-            with gzip.open(split_path, "rt") as fh:
-                total_lines = sum(1 for _ in fh)
+        manifest = json.loads(split_path.with_name("manifest.json").read_text())
+        total_lines = manifest[source]["rows"]
         seed = random.SystemRandom().randrange(2**31) if seed is None else seed
         start_line = random.Random(seed).randrange(total_lines)
     session_id = uuid.uuid4().hex[:8]

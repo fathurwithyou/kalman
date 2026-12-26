@@ -42,7 +42,7 @@ def quality_gate(start: datetime, end: datetime) -> dict:
         judged = features.filter_table(
             judged, judged["event_ts"] >= np.datetime64(start, "us")
         )
-        statuses = features.to_py(judged["qc_status"])
+        columns = ("moteid", "event_ts", "qc_status", "qc_reason")
         with conn.cursor() as cur:
             cur.execute(
                 """CREATE TEMP TABLE qc (
@@ -51,20 +51,14 @@ def quality_gate(start: datetime, end: datetime) -> dict:
                    )"""
             )
             with cur.copy("COPY qc FROM STDIN") as copy:
-                for row in zip(
-                    features.to_py(judged["moteid"]),
-                    features.to_py(judged["event_ts"]),
-                    statuses,
-                    features.to_py(judged["qc_reason"]),
-                    strict=True,
-                ):
+                for row in zip(*(judged[c].tolist() for c in columns), strict=True):
                     copy.write_row(row)
             cur.execute(
                 """UPDATE readings r
                    SET qc_status = qc.qc_status, qc_reason = qc.qc_reason
                    FROM qc WHERE r.moteid = qc.moteid AND r.event_ts = qc.event_ts"""
             )
-    return dict(Counter(statuses))
+    return dict(Counter(judged["qc_status"].tolist()))
 
 
 @task(retries=2, retry_delay_seconds=5)

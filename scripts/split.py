@@ -37,10 +37,7 @@ def main(src: str, out_dir: str) -> None:
         )
         lines = [line for ts, _, line in rows if lo_dt <= ts < hi_dt]
         data = ("\n".join(lines) + "\n").encode()
-        with (
-            open(out / f"{name}.txt.gz", "wb") as fh,
-            gzip.GzipFile(fileobj=fh, mode="wb", mtime=0) as gz,
-        ):
+        with gzip.GzipFile(out / f"{name}.txt.gz", "wb", mtime=0) as gz:
             gz.write(data)
         manifest[name] = {
             "from": lo,

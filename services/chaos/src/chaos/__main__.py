@@ -1,20 +1,9 @@
 import argparse
 
-import numpy as np
 import psycopg
+from psycopg.rows import namedtuple_row
 
-from chaos.checks import CHECKS
-from common import features
-
-TRUTH_DTYPES: dict[str, str] = {
-    "scenario": "object",
-    "kind": "object",
-    "moteid": "object",
-    "event_ts": "object",
-    "msg_id": "object",
-    "logged_at": "object",
-    "original": "object",
-}
+from chaos.checks import CHECKS, Truth
 
 parser = argparse.ArgumentParser()
 parser.add_argument("session")
@@ -25,23 +14,16 @@ parser.add_argument(
 )
 args = parser.parse_args()
 with psycopg.connect(autocommit=True) as conn:
-    rows = conn.execute(
-        """SELECT scenario, kind, moteid, event_ts, msg_id, logged_at, original
-           FROM truth_log WHERE session_id = %s""",
-        (args.session,),
-    ).fetchall()
-    if rows:
-        cols = list(zip(*rows, strict=True))
-        truth = {
-            name: np.array(col, dtype=dtype)
-            for (name, dtype), col in zip(TRUTH_DTYPES.items(), cols, strict=True)
-        }
-    else:
-        truth = features.empty_table(TRUTH_DTYPES)
-    scenarios = set(features.to_py(truth["scenario"]))
+    with conn.cursor(row_factory=namedtuple_row) as cur:
+        truth: Truth = cur.execute(
+            """SELECT scenario, kind, moteid, event_ts, msg_id, logged_at, original
+               FROM truth_log WHERE session_id = %s""",
+            (args.session,),
+        ).fetchall()
+    scenarios = {row.scenario for row in truth}
     cases = args.cases or ["baseline", *sorted(scenarios & set(CHECKS))]
     print("| case | pass | detail |\n|---|---|---|")
     for case in cases:
-        subset = features.filter_table(truth, truth["scenario"] == case)
+        subset = [row for row in truth if row.scenario == case]
         passed, detail = CHECKS[case](conn, subset, args.session)
         print(f"| {case} | {'PASS' if passed else 'FAIL'} | {detail} |")

@@ -1,4 +1,3 @@
-import json
 import time
 
 import nats
@@ -64,9 +63,7 @@ async def consume(
     sub = await js.pull_subscribe(
         subject, durable=durable, stream=stream, config=config
     )
-    reply = await nc.request(f"$JS.API.CONSUMER.RESET.{stream}.{durable}", b"")
-    if error := json.loads(reply.data).get("error"):
-        raise RuntimeError(f"reset of {durable} failed: {error}")
+    await js.reset_consumer(stream, durable)
     while True:
         await lock.execute("SELECT 1")
         msgs, deadline = [], time.monotonic() + settings.ingest_linger.total_seconds()

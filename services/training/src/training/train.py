@@ -31,17 +31,6 @@ PARAMS = {
 }
 SEEDS = {"train": 1, "val": 2, "canary": 3}
 
-TRAINING_COLS = (
-    "moteid",
-    "event_ts",
-    "epoch",
-    "temperature",
-    "humidity",
-    "voltage",
-    "qc_status",
-    "qc_reason",
-)
-
 
 def read_split(name: str, since: datetime | None = None) -> Table:
     """Contract-valid readings of a split from `since` on, with their qc_status.
@@ -113,44 +102,25 @@ def read_split(name: str, since: datetime | None = None) -> Table:
 
 
 def _data_version(passed: Table) -> str:
-    with duckdb.connect() as con:
-        con.register("passed_in", passed)
-        ordered = con.sql(
-            """
-            SELECT moteid, event_ts, temperature
-            FROM passed_in
-            ORDER BY moteid, event_ts
-            """
-        ).fetchnumpy()
+    order = np.lexsort((passed["event_ts"], passed["moteid"]))
     h = hashlib.sha256()
     for name in ("moteid", "event_ts", "temperature"):
-        h.update(np.ascontiguousarray(ordered[name]).tobytes())
+        h.update(passed[name][order].tobytes())
     return h.hexdigest()[:16]
 
 
 def _feature_stats(clean: Table) -> dict[str, dict[str, float]]:
-    means: dict[str, float] = {}
-    stds: dict[str, float] = {}
-    for col in features.MODEL_FEATURES[1:]:
-        arr = features.to_float(clean[col])
-        valid = arr[~np.isnan(arr)]
-        means[col] = float(np.mean(valid)) if len(valid) else float("nan")
-        stds[col] = float(np.std(valid, ddof=1)) if len(valid) > 1 else float("nan")
-    return {"mean": means, "std": stds}
+    cols = {c: features.to_float(clean[c]) for c in features.MODEL_FEATURES[1:]}
+    return {
+        "mean": {c: float(np.nanmean(v)) for c, v in cols.items()},
+        "std": {c: float(np.nanstd(v, ddof=1)) for c, v in cols.items()},
+    }
 
 
 def _reference_sample(clean: Table) -> dict[str, list[float]]:
     n = features.nrows(clean)
-    if n > 20_000:
-        idx = np.random.default_rng(0).choice(n, size=20_000, replace=False)
-        sample = {k: v[idx] for k, v in clean.items()}
-    else:
-        sample = clean
-    ref: dict[str, list[float]] = {}
-    for col in features.FEATURES:
-        arr = features.to_float(sample[col])
-        ref[col] = arr[~np.isnan(arr)].tolist()
-    return ref
+    idx = np.random.default_rng(0).choice(n, size=min(n, 20_000), replace=False)
+    return {c: np.ma.compressed(clean[c][idx]).tolist() for c in features.FEATURES}
 
 
 def train_and_register(
@@ -257,11 +227,9 @@ def retrain(end: datetime) -> tuple[str, bool]:
     if features.nrows(recent) > 0 and flagged:
         keep = np.array(
             [
-                (int(m), features.floor_dt(ts, features.WINDOW)) not in flagged
+                (m, features.floor_dt(ts, features.WINDOW)) not in flagged
                 for m, ts in zip(
-                    features.to_py(recent["moteid"]),
-                    features.to_py(recent["event_ts"]),
-                    strict=True,
+                    recent["moteid"].tolist(), recent["event_ts"].tolist(), strict=True
                 )
             ],
             dtype=bool,
@@ -269,11 +237,7 @@ def retrain(end: datetime) -> tuple[str, bool]:
         recent = features.filter_table(recent, keep)
 
     n_recent = features.nrows(recent)
-    if n_recent > 0:
-        ts = features.to_py(recent["event_ts"])
-        covered = max(ts) - min(ts)
-    else:
-        covered = timedelta(0)
+    covered = np.ptp(recent["event_ts"]).item() if n_recent else timedelta(0)
 
     manifest = json.loads((settings.data_dir / "splits" / "manifest.json").read_text())
     history = read_split(
@@ -281,17 +245,17 @@ def retrain(end: datetime) -> tuple[str, bool]:
         since=datetime.fromisoformat(manifest["train"]["to"]) - (span - covered),
     )
 
-    recent_aligned: Table = {
-        "moteid": recent["moteid"].astype(np.int64),
-        "event_ts": recent["event_ts"].astype("datetime64[us]"),
-        "epoch": recent["epoch"].astype(np.int64),
-        "temperature": recent["temperature"].astype(np.float64),
-        "humidity": recent["humidity"].astype(np.float64),
-        "voltage": recent["voltage"].astype(np.float64),
-        "qc_status": np.array(["pass"] * n_recent, dtype=object),
-        "qc_reason": np.array([None] * n_recent, dtype=object),
+    recent["qc_status"] = np.full(n_recent, "pass", dtype=object)
+    readings = {
+        c: np.concatenate([history[c], recent[c]])
+        for c in (
+            "moteid",
+            "event_ts",
+            "temperature",
+            "humidity",
+            "voltage",
+            "qc_status",
+        )
     }
-    history_aligned = {c: history[c] for c in TRAINING_COLS}
-    readings = features.concat_tables([history_aligned, recent_aligned])
     version = train_and_register(readings, f"retrain@{end:%Y-%m-%dT%H:%M}", as_of)
     return version, registry.gate(version)

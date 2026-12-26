@@ -1,30 +1,23 @@
-import json
-import math
 from datetime import datetime
 
 import httpx
-import numpy as np
 import psycopg
 from prometheus_client import Counter
+from psycopg.types.json import Jsonb
 
 from common import alerting, features
 from common.config import settings
 from common.contract import Table
 from common.registry import ProductionModel
 
-SCORES_IN = """
-    SELECT moteid, window_start, is_fault FROM predictions
-    WHERE window_start >= %s AND window_start < %s"""
+FAULTY_IN = """
+    SELECT moteid, window_start FROM predictions
+    WHERE is_fault AND window_start >= %s AND window_start < %s"""
 INSERT_ALERT = """
     INSERT INTO alerts (moteid, window_start, fault_score, payload)
     VALUES (%s, %s, %s, %s)
     ON CONFLICT DO NOTHING"""
 ALERTS = Counter("labsense_alerts_total", "Alerts delivered to the webhook", ["moteid"])
-SCORED_DTYPES: dict[str, str] = {
-    "moteid": "int64",
-    "window_start": "datetime64[us]",
-    "is_fault": "bool",
-}
 
 
 def outside_cooldown(
@@ -48,19 +41,15 @@ def queue(
     locs: Table,
 ) -> None:
     """Store an alert per fault streak closing in [start, end), unless cooling down."""
-    n = features.nrows(scored)
-    cols = {k: features.to_py(v) for k, v in scored.items()}
+    scored_rows = zip(*(column.tolist() for column in scored.values()), strict=True)
     by_window = {
-        (int(cols["moteid"][i]), cols["window_start"][i]): {k: cols[k][i] for k in cols}
-        for i in range(n)
+        (row["moteid"], row["window_start"]): row
+        for row in (dict(zip(scored, values, strict=True)) for values in scored_rows)
     }
     loc_by_mote = {
-        int(m): (float(x), float(y))
+        m: (x, y)
         for m, x, y in zip(
-            features.to_py(locs["moteid"]),
-            features.to_py(locs["x"]),
-            features.to_py(locs["y"]),
-            strict=True,
+            *(locs[c].tolist() for c in ("moteid", "x", "y")), strict=True
         )
     }
     means: dict[str, float] = model.stats["mean"]
@@ -70,46 +59,34 @@ def queue(
             "SELECT moteid, max(window_start) FROM alerts GROUP BY moteid"
         ).fetchall()
     )
-    rows = conn.execute(SCORES_IN, (start - alerting.STREAK, end)).fetchall()
-    if rows:
-        scols = list(zip(*rows, strict=True))
-        stored = {
-            name: np.array(col, dtype=dtype)
-            for (name, dtype), col in zip(SCORED_DTYPES.items(), scols, strict=True)
-        }
-    else:
-        stored = features.empty_table(SCORED_DTYPES)
+    faulty = conn.execute(FAULTY_IN, (start - alerting.STREAK, end)).fetchall()
     ends = [
         end_key
-        for end_key in alerting.streak_ends(stored)
+        for end_key in alerting.streak_ends(faulty)
         if end_key[1] >= start and end_key in by_window
     ]
     for moteid, window in outside_cooldown(ends, last_alert):
         row = by_window[(moteid, window)]
         deviating = {}
         for name, mean_val in means.items():
-            val = row.get(name)
-            std_val = stds[name]
+            val, std_val = row[name], stds[name]
             if val is None or not std_val:
                 continue
-            fval = float(val)
-            if math.isnan(fval):
-                continue
-            z = (fval - mean_val) / std_val
+            z = (val - mean_val) / std_val
             if abs(z) >= settings.alert_deviation_z:
-                deviating[name] = {"value": round(fval, 3), "z": round(z, 1)}
+                deviating[name] = {"value": round(val, 3), "z": round(z, 1)}
         x, y = loc_by_mote[moteid]
         payload = {
             "moteid": moteid,
             "location": {"x": x, "y": y},
             "window_start": window.isoformat(),
             "window_end": (window + features.WINDOW).isoformat(),
-            "fault_score": round(float(row["fault_score"]), 4),
+            "fault_score": round(row["fault_score"], 4),
             "deviating_features": deviating,
             "model_version": model.version,
         }
         conn.execute(
-            INSERT_ALERT, (moteid, window, payload["fault_score"], json.dumps(payload))
+            INSERT_ALERT, (moteid, window, payload["fault_score"], Jsonb(payload))
         )
 
 

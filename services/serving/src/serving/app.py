@@ -64,29 +64,10 @@ def predict(windows: list[Window]) -> list[dict]:
         "window_start": np.array([w.window_start for w in windows], dtype=object),
     }
     for name in features.MODEL_FEATURES[1:]:
-        f[name] = np.array(
-            [
-                np.nan if (v := w.values.get(name)) is None else float(v)
-                for w in windows
-            ],
-            dtype=np.float64,
-        )
+        # NumPy turns None into NaN for a float column
+        f[name] = np.array([w.values.get(name) for w in windows], dtype=np.float64)
     with LATENCY.time():
         scored = m.score(f)
-    return [
-        {
-            "moteid": int(moteid),
-            "window_start": window_start,
-            "fault_score": float(score),
-            "is_fault": bool(flag),
-            "model_version": version,
-        }
-        for moteid, window_start, score, flag, version in zip(
-            features.to_py(scored["moteid"]),
-            features.to_py(scored["window_start"]),
-            features.to_py(scored["fault_score"]),
-            features.to_py(scored["is_fault"]),
-            features.to_py(scored["model_version"]),
-            strict=True,
-        )
-    ]
+    names = ("moteid", "window_start", "fault_score", "is_fault", "model_version")
+    rows = zip(*(scored[name].tolist() for name in names), strict=True)
+    return [dict(zip(names, row, strict=True)) for row in rows]

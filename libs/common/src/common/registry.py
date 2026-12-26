@@ -79,20 +79,14 @@ class ProductionModel:
         )
 
     def score(self, f: Table) -> Table:
-        n = features.nrows(f)
-        if n == 0:
-            return {
-                **f,
-                "fault_score": np.empty(0, dtype=np.float64),
-                "is_fault": np.empty(0, dtype=bool),
-                "model_version": np.empty(0, dtype=object),
-            }
-        fault_score = self.estimator.predict_proba(features.model_input(f))[:, 1]
+        x = features.model_input(f)
+        # predict_proba rejects an empty matrix
+        fault_score = self.estimator.predict_proba(x)[:, 1] if len(x) else np.empty(0)
         return {
             **f,
-            "fault_score": fault_score.astype(np.float64),
+            "fault_score": fault_score,
             "is_fault": fault_score >= self.threshold,
-            "model_version": np.array([self.version] * n, dtype=object),
+            "model_version": np.full(len(x), self.version, dtype=object),
         }
 
 

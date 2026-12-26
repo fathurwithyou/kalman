@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 import numpy as np
 import pytest
 
-from common import features
 from common.contract import Table, apply_quality, parse_line
 
 VALID = "2004-03-17 00:00:11.203233 51724 40 23.5556 32.4751 128.8 2.48502"
@@ -97,10 +96,10 @@ def test_quality_rules_first_failing_rule_decides():
     stuck = mote(2, 232, 20.0)
     sparse = mote(3, 5, [20.0, 20.5, 21.0, 21.5, 22.0])
 
-    judged = apply_quality(features.concat_tables([healthy, stuck, sparse]))
-    n = features.nrows(judged)
-    cols = {k: features.to_py(v) for k, v in judged.items()}
-    rows = [{k: cols[k][i] for k in cols} for i in range(n)]
+    motes = (healthy, stuck, sparse)
+    judged = apply_quality({k: np.concatenate([m[k] for m in motes]) for k in healthy})
+    columns = [v.tolist() for v in judged.values()]
+    rows = [dict(zip(judged, row, strict=True)) for row in zip(*columns, strict=True)]
     by_mote = {m: [r for r in rows if r["moteid"] == m] for m in (1, 2, 3)}
 
     assert next(r["qc_reason"] for r in by_mote[1] if r["epoch"] == 100) == (

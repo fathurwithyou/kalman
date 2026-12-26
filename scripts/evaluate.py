@@ -26,8 +26,8 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import precision_recall_curve
 
 from common import alerting, features
-from common.config import settings
 from common.contract import Table
+from scorer.alerts import outside_cooldown
 from training.labels import NATURAL_FAULT_TEMP, labelled_windows
 from training.train import PARAMS, SEEDS, read_split
 
@@ -170,9 +170,7 @@ def history(f: Table) -> np.ndarray:
                       long AS (PARTITION BY m ORDER BY w ROWS 288 PRECEDING)
                ORDER BY m, w"""
         ).fetchnumpy()
-    return np.column_stack(
-        [np.ma.filled(c.astype(float), np.nan) for c in columns.values()]
-    )
+    return np.column_stack([features.to_float(c) for c in columns.values()])
 
 
 def windows(f: Table) -> Windows:
@@ -193,17 +191,9 @@ def build(table: Table) -> Windows:
 
 def alerts(w: Windows, flag: np.ndarray, cooldown: bool = True) -> list[Alert]:
     """Production's alert rule over flagged windows of healthy motes."""
-    scored = {"moteid": w.mote, "window_start": w.start, "is_fault": flag}
-    sent: list[Alert] = []
-    last: dict[int, datetime] = {}
-    for mote, start in alerting.streak_ends(scored):
-        if not healthy(mote, start):
-            continue
-        if cooldown and mote in last and start - last[mote] < settings.alert_cooldown:
-            continue
-        sent.append((mote, start))
-        last[mote] = start
-    return sent
+    faulty = zip(w.mote[flag].tolist(), w.start[flag].tolist(), strict=True)
+    ends = [end for end in alerting.streak_ends(faulty) if healthy(*end)]
+    return outside_cooldown(ends, {}) if cooldown else ends
 
 
 def days(w: Windows) -> float:

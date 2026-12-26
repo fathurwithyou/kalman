@@ -1,10 +1,9 @@
-import json
-import math
 from datetime import datetime, timedelta
 
 import duckdb
 import numpy as np
 import psycopg
+from psycopg.types.json import Jsonb
 
 from common.config import settings
 from common.contract import PLAUSIBLE_TEMPERATURE, Table
@@ -72,22 +71,6 @@ def filter_table(t: Table, mask: np.ndarray) -> Table:
     return {k: v[mask] for k, v in t.items()}
 
 
-def concat_tables(tables: list[Table]) -> Table:
-    keys = list(tables[0])
-    out: Table = {}
-    for k in keys:
-        arrs = [t[k] for t in tables]
-        if any(isinstance(a, np.ma.MaskedArray) for a in arrs):
-            out[k] = np.ma.concatenate(arrs)
-        else:
-            out[k] = np.concatenate(arrs)
-    return out
-
-
-def to_py(arr: np.ndarray) -> list:
-    return arr.tolist()
-
-
 def to_float(arr: np.ndarray) -> np.ndarray:
     return np.ma.filled(arr, np.nan).astype(np.float64)
 
@@ -95,30 +78,12 @@ def to_float(arr: np.ndarray) -> np.ndarray:
 def floor_dt(dt: datetime, step: timedelta) -> datetime:
     """Floor a datetime to a multiple of `step` since the Unix epoch."""
     epoch = datetime(1970, 1, 1, tzinfo=dt.tzinfo)
-    seconds = int(step.total_seconds())
-    floored = int((dt - epoch).total_seconds()) // seconds * seconds
-    return epoch + timedelta(seconds=floored)
+    return dt - (dt - epoch) % step
 
 
 def load_mote_locs() -> Table:
-    """Load mote coordinates sorted by moteid as columnar NumPy arrays."""
-    path = str(settings.data_dir / "mote_locs.txt")
-    with duckdb.connect() as con:
-        return con.sql(
-            """
-            SELECT CAST(moteid AS BIGINT) AS moteid,
-                   CAST(x AS DOUBLE) AS x,
-                   CAST(y AS DOUBLE) AS y
-            FROM read_csv(
-                ?,
-                delim=' ',
-                header=false,
-                columns={'moteid': 'BIGINT', 'x': 'DOUBLE', 'y': 'DOUBLE'}
-            )
-            ORDER BY moteid
-            """,
-            params=[path],
-        ).fetchnumpy()
+    moteid, x, y = np.loadtxt(settings.data_dir / "mote_locs.txt", unpack=True)
+    return {"moteid": moteid.astype(np.int64), "x": x, "y": y}
 
 
 def build(readings: Table, locs: Table) -> Table:
@@ -281,34 +246,15 @@ def compute(
     Reads one extra window back for temp_delta.
     """
     readings = load_readings(conn, start - WINDOW, end, statuses, as_of)
-    if nrows(readings) == 0:
-        return empty_table(FEATURES_DTYPES)
     f = build(readings, load_mote_locs())
     return filter_table(f, f["window_start"] >= np.datetime64(start, "us"))
 
 
 def upsert(conn: psycopg.Connection, f: Table) -> None:
-    n = nrows(f)
-    if n == 0:
-        return
-    moteids = to_py(f["moteid"])
-    windows = to_py(f["window_start"])
-    feat_cols = {name: to_py(f[name]) for name in FEATURES}
+    columns = [f[name].tolist() for name in ("moteid", "window_start", *FEATURES)]
     rows = [
-        (
-            int(moteids[i]),
-            windows[i],
-            json.dumps(
-                {
-                    name: None
-                    if (v := feat_cols[name][i]) is None
-                    or (isinstance(v, float) and math.isnan(v))
-                    else v
-                    for name in FEATURES
-                }
-            ),
-        )
-        for i in range(n)
+        (moteid, window, Jsonb(dict(zip(FEATURES, values, strict=True))))
+        for moteid, window, *values in zip(*columns, strict=True)
     ]
     with conn.cursor() as cur:
         cur.executemany(
@@ -321,6 +267,4 @@ def upsert(conn: psycopg.Connection, f: Table) -> None:
 
 def model_input(f: Table) -> np.ndarray:
     """MODEL_FEATURES as a float64 matrix with moteid at column 0 (categorical)."""
-    if nrows(f) == 0:
-        return np.empty((0, len(MODEL_FEATURES)), dtype=np.float64)
     return np.column_stack([to_float(f[name]) for name in MODEL_FEATURES])

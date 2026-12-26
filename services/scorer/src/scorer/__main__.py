@@ -14,12 +14,10 @@ from common.contract import Table
 from common.registry import ProductionModel, follow_production
 from scorer import alerts
 
-UPSERT_PREDICTION = """
-    INSERT INTO predictions
-        (moteid, window_start, model_version, fault_score, is_fault)
-    VALUES (
-        %(moteid)s, %(window_start)s, %(model_version)s, %(fault_score)s, %(is_fault)s
-    )
+PREDICTION = ("moteid", "window_start", "model_version", "fault_score", "is_fault")
+UPSERT_PREDICTION = f"""
+    INSERT INTO predictions ({", ".join(PREDICTION)})
+    VALUES (%s, %s, %s, %s, %s)
     ON CONFLICT (moteid, window_start) DO UPDATE SET
         model_version = EXCLUDED.model_version,
         fault_score = EXCLUDED.fault_score,
@@ -59,29 +57,12 @@ def process(
     features.upsert(conn, f)
     with LATENCY.time():
         scored = model.score(f)
-    moteids = features.to_py(scored["moteid"])
-    windows = features.to_py(scored["window_start"])
-    versions = features.to_py(scored["model_version"])
-    scores = features.to_py(scored["fault_score"])
-    flags = features.to_py(scored["is_fault"])
-    rows = [
-        {
-            "moteid": int(m),
-            "window_start": w,
-            "model_version": v,
-            "fault_score": float(s),
-            "is_fault": bool(flag),
-        }
-        for m, w, v, s, flag in zip(
-            moteids, windows, versions, scores, flags, strict=True
-        )
-    ]
+    rows = list(zip(*(scored[c].tolist() for c in PREDICTION), strict=True))
     with conn.cursor() as cur:
         cur.executemany(UPSERT_PREDICTION, rows)
-    SCORED.inc(features.nrows(scored))
-    for moteid, count in Counter(
-        m for m, flag in zip(moteids, flags, strict=True) if flag
-    ).items():
+    SCORED.inc(len(rows))
+    faulty = scored["moteid"][scored["is_fault"]]
+    for moteid, count in Counter(faulty.tolist()).items():
         FAULTS.labels(moteid).inc(count)
     alerts.queue(conn, start, end, scored, model, locs)
 

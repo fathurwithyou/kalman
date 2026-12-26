@@ -37,7 +37,7 @@ One entry per component: context, decision, alternatives, reason, consequences. 
 ## ADR-05 Data contract and quality gate
 
 - **Context.** Contract validation at ingest, a DLQ with reasons, and at least 8 quality rules that decide pass, quarantine or drop.
-- **Decision.** `contract.py` defines the contract (column count, types, period, hardware ranges), checked by `parse_line` at ingest. Violations go to the DLQ as `R#:detail`. Eleven ordered rules are kept in a `Rule` table, and the first failing rule decides. Statistical rules (R5 to R11) run in the scheduled flow with one hour of earlier context.
+- **Decision.** `contract.py` defines the contract (column count, types, period, hardware ranges), checked by `parse_line` at ingest. Violations go to the DLQ as `R#:detail`. Eleven ordered rules apply, and the first failing rule decides. Statistical rules (R5 to R11) run in the scheduled flow with one hour of earlier context.
 - **Alternatives.** Great Expectations or Pandera (extra concepts and dependencies for 11 rules).
 - **Reason.** The rules are simple and should be readable. The contract uses hardware ranges, not plausible ranges, so readings from a dying battery still reach the model. R5 and R7 quarantine them.
 - **Consequences.** Quarantined data is scored but never used for training. Thresholds change through code review, not configuration.

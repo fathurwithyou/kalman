@@ -1,4 +1,5 @@
-import duckdb
+from datetime import timedelta
+
 import numpy as np
 
 from common import features
@@ -73,34 +74,10 @@ def labelled_windows(
     }
     f = features.build(mutated, locs)
 
-    bad_idx = np.flatnonzero(faulty)
-    bad: Table = {
-        "moteid": moteid[bad_idx],
-        "event_ts": readings["event_ts"][bad_idx],
-    }
-    window_mins = int(features.WINDOW.total_seconds() // 60)
-    with duckdb.connect() as con:
-        con.register("feat_in", f)
-        con.register("bad_in", bad)
-        y_table = con.sql(
-            f"""
-            WITH bad_windows AS (
-                SELECT DISTINCT
-                    moteid,
-                    time_bucket(INTERVAL '{window_mins} minutes', event_ts)
-                        AS window_start
-                FROM bad_in
-            )
-            SELECT
-                CASE
-                    WHEN b.moteid IS NOT NULL
-                         OR f.temp_mean > {NATURAL_FAULT_TEMP}
-                    THEN 1 ELSE 0
-                END AS y
-            FROM feat_in f
-            LEFT JOIN bad_windows b
-              ON b.moteid = f.moteid AND b.window_start = f.window_start
-            ORDER BY f.moteid, f.window_start
-            """
-        ).fetchnumpy()
-    return f, y_table["y"].astype(np.int64)
+    window_us = features.WINDOW // timedelta(microseconds=1)
+    bad_windows = event_ts_us[faulty] // window_us * window_us
+    injected = set(zip(moteid[faulty].tolist(), bad_windows.tolist(), strict=True))
+    starts = f["window_start"].astype("datetime64[us]").astype(np.int64)
+    keys = zip(f["moteid"].tolist(), starts.tolist(), strict=True)
+    y = np.array([key in injected for key in keys], dtype=bool)
+    return f, (y | (f["temp_mean"] > NATURAL_FAULT_TEMP)).astype(np.int64)

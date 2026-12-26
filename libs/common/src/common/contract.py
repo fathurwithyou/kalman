@@ -1,6 +1,4 @@
-from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
 
 import duckdb
 import numpy as np
@@ -27,66 +25,7 @@ CONTRACT_RANGE = {
 }
 EXPECTED_PER_HOUR = 3600 / 31
 PLAUSIBLE_TEMPERATURE = (-10.0, 60.0)
-LOW_VOLTAGE = 2.4
-
-
-@dataclass(frozen=True)
-class Rule:
-    id: str
-    decision: Literal["drop", "quarantine"]
-    description: str
-
-
-RULES = [
-    Rule(
-        "R1_required_fields",
-        "drop",
-        "a required field is missing or the field count is wrong",
-    ),
-    Rule("R2_moteid_range", "drop", "moteid outside 1..54"),
-    Rule("R3_timestamp", "drop", "timestamp unparseable or outside the dataset period"),
-    Rule(
-        "R4_contract_range",
-        "drop",
-        "value not numeric or outside the sensor hardware range",
-    ),
-    Rule(
-        "R8_duplicate_epoch",
-        "drop",
-        "same mote and epoch already stored under another timestamp",
-    ),
-    Rule(
-        "R5_temperature_plausible",
-        "quarantine",
-        "temperature outside [-10, 60] C",
-    ),
-    Rule(
-        "R6_humidity_plausible",
-        "quarantine",
-        "humidity outside [0, 100] %",
-    ),
-    Rule(
-        "R7_voltage_plausible",
-        "quarantine",
-        "voltage below 2.4 V: battery dying; "
-        "every reading above 60 C in the data happens there",
-    ),
-    Rule(
-        "R9_stuck_value",
-        "quarantine",
-        "temperature unchanged for 30 min or more",
-    ),
-    Rule(
-        "R10_hourly_completeness",
-        "quarantine",
-        "sensor-hour holds under 20% of the ~116 expected readings",
-    ),
-    Rule(
-        "R11_temperature_jump",
-        "quarantine",
-        "temperature jumps more than 10 C within 2 min",
-    ),
-]
+LOW_VOLTAGE = 2.4  # battery dying: every reading above 60 C happens below it
 
 
 def parse_line(line: str) -> tuple[dict | None, str | None]:
@@ -131,16 +70,13 @@ def parse_line(line: str) -> tuple[dict | None, str | None]:
 
 
 def apply_quality(readings: Table) -> Table:
-    """Readings with qc_status / qc_reason from the ordered RULES using DuckDB.
+    """Readings with qc_status / qc_reason; the first failing rule decides.
 
     Pass at least one hour before the judged range: run- and hour-based rules need it.
     """
-    clean_input = {
-        k: v for k, v in readings.items() if k not in ("qc_status", "qc_reason")
-    }
-    if not clean_input or len(next(iter(clean_input.values()))) == 0:
+    if len(readings["moteid"]) == 0:
         return {
-            **clean_input,
+            **readings,
             "qc_status": np.array([], dtype=object),
             "qc_reason": np.array([], dtype=object),
         }
@@ -148,7 +84,7 @@ def apply_quality(readings: Table) -> Table:
     min_hourly = 0.2 * EXPECTED_PER_HOUR
     lo_temp, hi_temp = PLAUSIBLE_TEMPERATURE
     with duckdb.connect() as con:
-        con.register("readings_in", clean_input)
+        con.register("readings_in", readings)
         return con.sql(
             f"""
             WITH ordered AS (
@@ -196,19 +132,6 @@ def apply_quality(readings: Table) -> Table:
                         _epoch_rn, _prev_temp, _prev_ts, _hour_cnt, _run_id, _stuck_dur
                     ),
                     CASE
-                        WHEN _epoch_rn > 1 THEN 'drop'
-                        WHEN NOT (temperature BETWEEN {lo_temp} AND {hi_temp})
-                            THEN 'quarantine'
-                        WHEN NOT (humidity BETWEEN 0.0 AND 100.0) THEN 'quarantine'
-                        WHEN voltage < {LOW_VOLTAGE} THEN 'quarantine'
-                        WHEN _stuck_dur >= INTERVAL '30 minutes' THEN 'quarantine'
-                        WHEN _hour_cnt < {min_hourly} THEN 'quarantine'
-                        WHEN ABS(temperature - _prev_temp) > 10.0
-                             AND (event_ts - _prev_ts) <= INTERVAL '2 minutes'
-                            THEN 'quarantine'
-                        ELSE 'pass'
-                    END AS qc_status,
-                    CASE
                         WHEN _epoch_rn > 1 THEN 'R8_duplicate_epoch'
                         WHEN NOT (temperature BETWEEN {lo_temp} AND {hi_temp})
                             THEN 'R5_temperature_plausible'
@@ -220,10 +143,17 @@ def apply_quality(readings: Table) -> Table:
                         WHEN ABS(temperature - _prev_temp) > 10.0
                              AND (event_ts - _prev_ts) <= INTERVAL '2 minutes'
                             THEN 'R11_temperature_jump'
-                        ELSE NULL
                     END AS qc_reason
                 FROM checked
             )
-            SELECT * FROM judged ORDER BY moteid, event_ts
+            SELECT
+                *,
+                CASE
+                    WHEN qc_reason IS NULL THEN 'pass'
+                    WHEN qc_reason = 'R8_duplicate_epoch' THEN 'drop'
+                    ELSE 'quarantine'
+                END AS qc_status
+            FROM judged
+            ORDER BY moteid, event_ts
             """
         ).fetchnumpy()

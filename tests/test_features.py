@@ -6,7 +6,7 @@ from common import features
 from common.contract import Table
 
 LOCS = features.load_mote_locs()
-LOC_MOTES = features.to_py(LOCS["moteid"])
+LOC_MOTES = LOCS["moteid"].tolist()
 LOC_X = LOCS["x"]
 LOC_Y = LOCS["y"]
 
@@ -46,7 +46,7 @@ def nearest(moteid: int) -> int:
 
 def mean_by_mote(f: Table, col: str) -> dict[int, float]:
     buckets: dict[int, list[float]] = {}
-    for m, v in zip(features.to_py(f["moteid"]), features.to_py(f[col]), strict=True):
+    for m, v in zip(f["moteid"].tolist(), f[col].tolist(), strict=True):
         if v is not None:
             buckets.setdefault(int(m), []).append(float(v))
     return {m: float(np.mean(vs)) for m, vs in buckets.items()}
@@ -75,7 +75,7 @@ def test_point_in_time_later_data_never_changes_earlier_windows():
                 equal_nan=True,
             )
         else:
-            assert features.to_py(early[col]) == features.to_py(full_before[col])
+            assert early[col].tolist() == full_before[col].tolist()
 
 
 def test_temp_delta_needs_the_previous_window():
@@ -89,9 +89,9 @@ def test_temp_delta_needs_the_previous_window():
     by_key = {
         (int(m), w): d
         for m, w, d in zip(
-            features.to_py(f["moteid"]),
-            features.to_py(f["window_start"]),
-            features.to_py(f["temp_delta"]),
+            f["moteid"].tolist(),
+            f["window_start"].tolist(),
+            f["temp_delta"].tolist(),
             strict=True,
         )
     }
@@ -122,7 +122,7 @@ def test_warmer_room_keeps_the_same_neighbour_references():
         features.to_float(warm["temp_diff_nb"]),
         equal_nan=True,
     )
-    mote12 = features.to_py(cool["temp_diff_nb"][cool["moteid"] == 12])
+    mote12 = cool["temp_diff_nb"][cool["moteid"] == 12].tolist()
     assert all(v == 0.0 for v in mote12)
 
 
