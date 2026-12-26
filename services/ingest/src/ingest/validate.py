@@ -48,8 +48,9 @@ async def validate() -> None:
         for msg in msgs:
             try:
                 envelope = json.loads(msg.data)
+                envelope["msg_id"] = str(envelope["msg_id"])
                 reading, reason = parse_line(envelope["line"])
-            except ValueError, KeyError:
+            except ValueError, KeyError, TypeError, AttributeError:
                 envelope = {
                     "msg_id": f"seq-{msg.metadata.sequence.stream}",
                     "line": msg.data.decode(errors="replace"),
