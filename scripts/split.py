@@ -13,7 +13,7 @@ SEGMENTS = {
 }
 
 
-def event_ts(line: str):
+def event_ts(line: str) -> datetime | None:
     try:
         d, t = line.split(" ")[:2]
         return datetime.fromisoformat(f"{d} {t}").replace(tzinfo=None)
@@ -22,12 +22,11 @@ def event_ts(line: str):
 
 
 def main(src: str, out_dir: str) -> None:
-    rows = []
     with open(src) as f:
-        for i, line in enumerate(f):
-            line = line.rstrip("\n")
-            rows.append((event_ts(line) or datetime.max, i, line))
-    rows.sort()
+        lines = (line.rstrip("\n") for line in f)
+        rows = sorted(
+            (event_ts(line) or datetime.max, i, line) for i, line in enumerate(lines)
+        )
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     manifest = {}
@@ -37,8 +36,7 @@ def main(src: str, out_dir: str) -> None:
         )
         lines = [line for ts, _, line in rows if lo_dt <= ts < hi_dt]
         data = ("\n".join(lines) + "\n").encode()
-        with gzip.GzipFile(out / f"{name}.txt.gz", "wb", mtime=0) as gz:
-            gz.write(data)
+        (out / f"{name}.txt.gz").write_bytes(gzip.compress(data, mtime=0))
         manifest[name] = {
             "from": lo,
             "to": hi,

@@ -1,19 +1,4 @@
-"""Offline evaluation of fault detectors, judged on alerts as production raises them.
-
-Run: uv run python scripts/evaluate.py
-
-- False alerts are counted on the real data with nothing injected.
-- Detection is measured with one isolated fault at a time (the spec's C01-C05),
-  plus two fault kinds that training never injects (stuck and noisy sensor).
-  For C06 a sensor goes silent and alerts it causes on others are counted.
-- An alert counts for a fault only if the untouched data does not raise it too.
-- Every detector gets two thresholds, both chosen on val only: the deployed one
-  (best F1 on injected val) and one allowing a single false alert a day.
-- Models are trained with five injection seeds; tables show mean (min-max).
-- The plain rule is tuned on healthy motes, or dying ones would set its cut.
-- A mote is judged until a day before it first reads above 60 C (dying battery).
-"""
-
+import itertools
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -22,27 +7,24 @@ from typing import NamedTuple
 
 import duckdb
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.metrics import precision_recall_curve
 
-from common import alerting, features
-from common.contract import Table
+from common import features, quality, streaks, tables
+from common.tables import Table
 from scorer.alerts import outside_cooldown
-from training.labels import NATURAL_FAULT_TEMP, labelled_windows
-from training.train import PARAMS, SEEDS, read_split
+from training import labels, splits
+from training.train import SEEDS, best_f1_threshold, new_model
 
 TRAIN_SEEDS = (1, 11, 21, 31, 41)
-PRODUCTION = {"train": None, "val": None}  # settings.fault_events per split
-SPARSE = {"train": 5.0, "val": 5.0}  # injected events per day
-FALSE_ALERT_BUDGET = 1.0  # per day, whole fleet
-PERIODS = {"canary": 4, "stream": 2}  # test split: passes over it per fault kind
-POINTS = ("deployed", "budget")  # the two thresholds of a detector
-SLOT = timedelta(hours=6)  # one fault per slot
+PRODUCTION = {"train": None, "val": None}
+SPARSE = {"train": 5.0, "val": 5.0}
+FALSE_ALERT_BUDGET = 1.0
+PERIODS = {"canary": 4, "stream": 2}
+POINTS = ("deployed", "budget")
+SLOT = timedelta(hours=6)
 FAULT_HOURS = 3
 HOUR = np.timedelta64(1, "h")
 
 Alert = tuple[int, datetime]
-# (readings, affected mask, hours since onset, rng) -> new temperature of the mask
 Fault = Callable[[Table, np.ndarray, np.ndarray, np.random.Generator], np.ndarray]
 Score = Callable[["Windows"], np.ndarray]
 
@@ -96,16 +78,19 @@ ROOM_CHANGES: dict[str, Fault] = {
 
 
 class Windows(NamedTuple):
-    base: np.ndarray  # the model input used in production
-    history: np.ndarray  # base plus past-only context
+    base: np.ndarray
+    history: np.ndarray
     mote: np.ndarray
     start: np.ndarray
     temp: np.ndarray
     diff: np.ndarray
 
+    def ids(self) -> list[Alert]:
+        return list(zip(self.mote.tolist(), self.start.tolist(), strict=True))
+
 
 class Trial(NamedTuple):
-    mote: int | None  # None: the whole room
+    mote: int | None
     onset: datetime
 
 
@@ -117,27 +102,29 @@ class Detector(NamedTuple):
 
 @cache
 def readings(split: str) -> Table:
-    statuses = (
-        features.TRAINING_STATUSES if split == "train" else features.SERVING_STATUSES
-    )
-    table = read_split(split)
-    table = features.filter_table(table, np.isin(table["qc_status"], statuses))
-    table["temperature"] = features.to_float(table["temperature"])
+    statuses = quality.TRAINING if split == "train" else quality.SERVING
+    table = splits.read(split)
+    table = tables.where(table, np.isin(table["qc_status"], statuses))
+    table["temperature"] = tables.to_float(table["temperature"])
     return table
 
 
 @cache
 def dying_from() -> dict[int, datetime]:
-    """A day before each mote's first reading above 60 C, over the test splits."""
-    out: dict[int, datetime] = {}
-    for split in ("val", *PERIODS):
-        r = readings(split)
-        hot = r["temperature"] > NATURAL_FAULT_TEMP
-        for mote, ts in zip(
-            r["moteid"][hot].tolist(), r["event_ts"][hot].tolist(), strict=True
-        ):
-            out[mote] = min(out.get(mote, ts), ts - timedelta(days=1))
-    return out
+    splits = [readings(split) for split in ("val", *PERIODS)]
+    hot = {
+        c: np.concatenate(
+            [r[c][r["temperature"] > labels.NATURAL_FAULT_TEMP] for r in splits]
+        )
+        for c in ("moteid", "event_ts")
+    }
+    with duckdb.connect() as con:
+        con.register("hot", hot)
+        return dict(
+            con.sql(
+                "SELECT moteid, min(event_ts) - INTERVAL 1 DAY FROM hot GROUP BY moteid"
+            ).fetchall()
+        )
 
 
 def healthy(mote: int, at: datetime) -> bool:
@@ -145,21 +132,18 @@ def healthy(mote: int, at: datetime) -> bool:
 
 
 def healthy_mask(w: Windows) -> np.ndarray:
-    return np.array(
-        [healthy(m, s) for m, s in zip(w.mote.tolist(), w.start.tolist(), strict=True)]
-    )
+    return np.array([healthy(*window) for window in w.ids()])
 
 
-def history(f: Table) -> np.ndarray:
-    """Per mote, from past windows only: last 30 minutes and last day."""
+def history(table: Table) -> np.ndarray:
     with duckdb.connect() as con:
         con.register(
             "t",
             {
-                "m": f["moteid"],
-                "w": f["window_start"],
-                "d": features.to_float(f["temp_diff_nb"]),
-                "h": features.to_float(f["hum_diff_nb"]),
+                "m": table["moteid"],
+                "w": table["window_start"],
+                "d": tables.to_float(table["temp_diff_nb"]),
+                "h": tables.to_float(table["hum_diff_nb"]),
             },
         )
         columns = con.sql(
@@ -170,18 +154,18 @@ def history(f: Table) -> np.ndarray:
                       long AS (PARTITION BY m ORDER BY w ROWS 288 PRECEDING)
                ORDER BY m, w"""
         ).fetchnumpy()
-    return np.column_stack([features.to_float(c) for c in columns.values()])
+    return np.column_stack([tables.to_float(c) for c in columns.values()])
 
 
-def windows(f: Table) -> Windows:
-    base = features.model_input(f)
+def windows(table: Table) -> Windows:
+    base = features.model_input(table)
     return Windows(
         base=base,
-        history=np.hstack([base, history(f)]),
-        mote=np.asarray(f["moteid"]),
-        start=np.asarray(f["window_start"], dtype="datetime64[us]"),
-        temp=features.to_float(f["temp_mean"]),
-        diff=np.abs(np.nan_to_num(features.to_float(f["temp_diff_nb"]))),
+        history=np.hstack([base, history(table)]),
+        mote=np.asarray(table["moteid"]),
+        start=np.asarray(table["window_start"], dtype="datetime64[us]"),
+        temp=tables.to_float(table["temp_mean"]),
+        diff=np.abs(np.nan_to_num(tables.to_float(table["temp_diff_nb"]))),
     )
 
 
@@ -190,9 +174,8 @@ def build(table: Table) -> Windows:
 
 
 def alerts(w: Windows, flag: np.ndarray, cooldown: bool = True) -> list[Alert]:
-    """Production's alert rule over flagged windows of healthy motes."""
-    faulty = zip(w.mote[flag].tolist(), w.start[flag].tolist(), strict=True)
-    ends = [end for end in alerting.streak_ends(faulty) if healthy(*end)]
+    faulty = itertools.compress(w.ids(), flag)
+    ends = [end for end in streaks.ends(faulty) if healthy(*end)]
     return outside_cooldown(ends, {}) if cooldown else ends
 
 
@@ -200,8 +183,12 @@ def days(w: Windows) -> float:
     return len(np.unique(w.start.astype("datetime64[h]"))) / 24
 
 
+def during(r: Table, onset: datetime) -> np.ndarray:
+    lo = np.datetime64(onset, "us")
+    return (r["event_ts"] >= lo) & (r["event_ts"] < lo + FAULT_HOURS * HOUR)
+
+
 def plan_trials(split: str, seed: int, room: bool) -> list[Trial]:
-    """One pass: a fault in every slot, on a healthy mote that is reporting then."""
     r = readings(split)
     rng = np.random.default_rng(seed)
     at = r["event_ts"].min().astype(datetime) + timedelta(hours=1)
@@ -209,9 +196,7 @@ def plan_trials(split: str, seed: int, room: bool) -> list[Trial]:
     out: list[Trial] = []
     while at < end:
         onset = at + timedelta(minutes=int(rng.integers(0, 120)))
-        lo = np.datetime64(onset, "us")
-        during = (r["event_ts"] >= lo) & (r["event_ts"] < lo + FAULT_HOURS * HOUR)
-        motes, counts = np.unique(r["moteid"][during], return_counts=True)
+        motes, counts = np.unique(r["moteid"][during(r, onset)], return_counts=True)
         usable = [
             int(m)
             for m, n in zip(motes, counts, strict=True)
@@ -224,82 +209,61 @@ def plan_trials(split: str, seed: int, room: bool) -> list[Trial]:
 
 
 def silence(r: Table, plan: list[Trial]) -> Table:
-    """C06: the trial's sensor sends nothing while the fault would last."""
-    keep = np.ones(len(r["moteid"]), dtype=bool)
-    for trial in plan:
-        lo = np.datetime64(trial.onset, "us")
-        during = (r["event_ts"] >= lo) & (r["event_ts"] < lo + FAULT_HOURS * HOUR)
-        keep &= ~(during & (r["moteid"] == trial.mote))
-    return features.filter_table(r, keep)
+    silent = [(r["moteid"] == trial.mote) & during(r, trial.onset) for trial in plan]
+    return tables.where(r, ~np.any(silent, axis=0))
 
 
 def inject(r: Table, plan: list[Trial], fault: Fault, seed: int) -> Table:
     rng = np.random.default_rng(seed)
     temperature = r["temperature"].copy()
     for trial in plan:
-        lo = np.datetime64(trial.onset, "us")
-        mask = (r["event_ts"] >= lo) & (r["event_ts"] < lo + FAULT_HOURS * HOUR)
+        mask = during(r, trial.onset)
         if trial.mote is not None:
             mask &= r["moteid"] == trial.mote
-        hours = (r["event_ts"][mask] - lo) / HOUR
+        hours = (r["event_ts"][mask] - np.datetime64(trial.onset, "us")) / HOUR
         temperature[mask] = fault(r, mask, hours, rng)
     return {**r, "temperature": temperature}
 
 
 def in_trial(alert: Alert, trial: Trial) -> bool:
     mote, start = alert
-    end = trial.onset + timedelta(hours=FAULT_HOURS) + alerting.STREAK
+    end = trial.onset + timedelta(hours=FAULT_HOURS) + streaks.LENGTH
     return trial.mote in (None, mote) and trial.onset - features.WINDOW < start <= end
 
 
 def detections(
     w: Windows, flag: np.ndarray, clean: set[Alert], plan: list[Trial]
 ) -> list[float | None]:
-    """Minutes from onset to the first alert the fault caused, or None."""
     new = sorted(set(alerts(w, flag, cooldown=False)) - clean, key=lambda a: a[1])
-    out: list[float | None] = []
-    for trial in plan:
-        first = next((s for m, s in new if in_trial((m, s), trial)), None)
-        out.append(
-            None
-            if first is None
-            else (first + features.WINDOW - trial.onset) / timedelta(minutes=1)
-        )
-    return out
+    firsts = [
+        next((s for m, s in new if in_trial((m, s), trial)), None) for trial in plan
+    ]
+    return [
+        (first + features.WINDOW - trial.onset) / timedelta(minutes=1)
+        if first
+        else None
+        for first, trial in zip(firsts, plan, strict=True)
+    ]
 
 
 def labelled(
     split: str, seed: int, per_day: float | None = None
 ) -> tuple[Windows, np.ndarray]:
-    f, y = labelled_windows(
+    table, y = labels.label_windows(
         readings(split), seed, features.load_mote_locs(), per_day=per_day
     )
-    return windows(f), y
-
-
-def best_f1_threshold(y: np.ndarray, score: np.ndarray) -> float:
-    precision, recall, thresholds = precision_recall_curve(y, score)
-    f1 = 2 * precision * recall / np.maximum(precision + recall, 1e-9)
-    return float(thresholds[np.argmax(f1[:-1])])
+    return windows(table), y
 
 
 def budget_threshold(w: Windows, score: np.ndarray) -> float:
-    """Lowest threshold keeping the untouched val within the false-alert budget."""
     tail = 1 - np.geomspace(0.3, 1e-5, 200)
-    for threshold in np.unique(np.quantile(score[healthy_mask(w)], tail)):
-        if len(alerts(w, score >= threshold)) / days(w) <= FALSE_ALERT_BUDGET:
-            return float(threshold)
-    return float(score.max())
-
-
-def detector(
-    score: Score, val: tuple[Windows, np.ndarray], clean_val: Windows
-) -> Detector:
-    return Detector(
-        score,
-        deployed=best_f1_threshold(val[1], score(val[0])),
-        budget=budget_threshold(clean_val, score(clean_val)),
+    candidates = np.unique(np.quantile(score[healthy_mask(w)], tail))
+    within = (
+        float(t)
+        for t in candidates
+        if len(alerts(w, score >= t)) / days(w) <= FALSE_ALERT_BUDGET
     )
+    return next(within, float(score.max()))
 
 
 def train_detectors(seed: int, clean_val: Windows) -> dict[str, Detector]:
@@ -311,45 +275,39 @@ def train_detectors(seed: int, clean_val: Windows) -> dict[str, Detector]:
     )
     for name, per_day, columns in recipes:
         train, y = labelled("train", seed, per_day["train"])
-        model = HistGradientBoostingClassifier(
-            **PARAMS, categorical_features=[0], random_state=0
-        ).fit(getattr(train, columns), y)
+        model = new_model().fit(getattr(train, columns), y)
 
         def score(w, model=model, columns=columns):
             return model.predict_proba(getattr(w, columns))[:, 1]
 
         val = labelled("val", SEEDS["val"], per_day["val"])
-        out[name] = detector(score, val, clean_val)
+        out[name] = Detector(
+            score,
+            deployed=best_f1_threshold(val[1], score(val[0]))[0],
+            budget=budget_threshold(clean_val, score(clean_val)),
+        )
     w, y = labelled("val", SEEDS["val"], SPARSE["val"])
     keep = healthy_mask(w)
     out["rule: abs(temp_diff_nb)"] = Detector(
         score=lambda d: d.diff,
-        deployed=best_f1_threshold(y[keep], w.diff[keep]),
+        deployed=best_f1_threshold(y[keep], w.diff[keep])[0],
         budget=budget_threshold(clean_val, clean_val.diff),
     )
     return out
 
 
 def moved_windows(w: Windows, clean: Windows) -> np.ndarray:
-    """What a perfect detector would flag: windows the fault visibly moved."""
-    keys = zip(clean.mote.tolist(), clean.start.tolist(), strict=True)
-    before = dict(zip(keys, clean.temp.tolist(), strict=True))
-    return np.array(
-        [
-            abs(temp - before.get((mote, start), temp)) >= 0.5
-            for mote, start, temp in zip(
-                w.mote.tolist(), w.start.tolist(), w.temp.tolist(), strict=True
-            )
-        ]
-    )
+    before = dict(zip(clean.ids(), clean.temp.tolist(), strict=True))
+    moved = zip(w.ids(), w.temp.tolist(), strict=True)
+    return np.array([abs(temp - before.get(key, temp)) >= 0.5 for key, temp in moved])
 
 
 class Results(NamedTuple):
-    false_per_day: dict  # (detector, point) -> one value per model seed
-    noisiest: dict  # (detector, point) -> share of those from five motes
-    faults: dict  # (fault, detector, point, seed) -> delay or None, per trial
-    rooms: dict  # (fault, detector, point, seed) -> alerts caused, per trial
-    ceiling: dict  # fault -> delay or None, per trial
+    false_per_day: dict
+    noisiest: dict
+    faults: dict
+    rooms: dict
+    ceiling: dict
 
 
 def run_trials(split: str, detectors: list[dict[str, Detector]]) -> Results:
@@ -434,16 +392,17 @@ def report(split: str, names: list[str], out: Results) -> None:
             ]
             ceiling = f"{np.mean([x is not None for x in top]):.0%}"
             row(f"detected: {kind}, n={len(top)}", [*cells, ceiling])
-        cells = []
-        for name in names:
-            delays = [
-                x
+        delays = {
+            name: [
+                delay
                 for kind in out.ceiling
                 for seed in seeds
-                for x in out.faults[kind, name, point, seed]
-                if x is not None
+                for delay in out.faults[kind, name, point, seed]
+                if delay is not None
             ]
-            cells.append(f"{np.median(delays):.0f}" if delays else "-")
+            for name in names
+        }
+        cells = [f"{np.median(d):.0f}" if d else "-" for d in delays.values()]
         row("median minutes to alert", [*cells, ""])
         row(
             "share of those from 5 noisiest motes",

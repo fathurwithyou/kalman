@@ -1,0 +1,59 @@
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: webhook
+    receivers:
+      - uid: webhook
+        type: webhook
+        settings: {url: "http://webhook:8001/notify"}
+policies:
+  - orgId: 1
+    receiver: webhook
+    group_by: [alertname]
+groups:
+  - orgId: 1
+    name: health
+    folder: LabSense
+    interval: 30s
+    rules:
+      - uid: scoring-stalled
+        title: Readings arrive but nothing is scored
+        condition: threshold
+        for: 1m
+        noDataState: OK
+        data:
+          - refId: query
+            datasourceUid: postgres
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              format: table
+              rawQuery: true
+              rawSql: >-
+                SELECT (EXISTS (SELECT 1 FROM readings
+                                WHERE ingested_at > now() - interval '1 minute')
+                        AND NOT EXISTS (SELECT 1 FROM predictions
+                                WHERE scored_at > now() - interval '5 minutes'))::int
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions: [{evaluator: {type: gt, params: [0]}}]
+      - uid: consumer-backlog
+        title: JetStream consumers are not keeping up
+        condition: threshold
+        for: 2m
+        noDataState: OK
+        data:
+          - refId: query
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              expr: sum(jetstream_consumer_num_pending)
+              instant: true
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions: [{evaluator: {type: gt, params: [5000]}}]

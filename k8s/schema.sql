@@ -39,7 +39,7 @@ CREATE TABLE predictions (
     moteid        smallint    NOT NULL,
     window_start  timestamp   NOT NULL,
     model_version text        NOT NULL,
-    fault_score   real        NOT NULL,
+    fault_score   double precision NOT NULL,
     is_fault      boolean     NOT NULL,
     scored_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (moteid, window_start)

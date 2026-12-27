@@ -5,12 +5,11 @@ import mlflow.sklearn
 import numpy as np
 from mlflow import MlflowClient
 from mlflow.entities import Run
-from mlflow.exceptions import MlflowException
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 from common import features
 from common.config import settings
-from common.contract import Table
+from common.tables import Table
 
 FEATURE_STATS = "feature_stats.json"
 REFERENCE = "reference.json"
@@ -23,42 +22,29 @@ def _run(client: MlflowClient, name: str, version: str) -> Run:
     return client.get_run(run_id)
 
 
-def gate(version: str) -> bool:
-    """Promote the candidate if its canary F1 holds up against the champion.
-
-    Older versions stay registered with status=archived: a rollback is one alias move.
-    """
+def promote(version: str) -> bool:
     client, name = MlflowClient(), settings.model_name
-    challenger_f1 = _run(client, name, version).data.metrics["canary_f1"]
-    try:
-        champion = client.get_model_version_by_alias(name, "production")
-        champion_f1 = _run(client, name, champion.version).data.metrics["canary_f1"]
-    except MlflowException:
-        champion, champion_f1 = None, 0.0
-    passed = challenger_f1 >= max(
-        settings.f1_floor, champion_f1 - settings.f1_tolerance
+    champion = client.get_registered_model(name).aliases.get("production")
+    new_f1, old_f1 = (
+        _run(client, name, v).data.metrics["canary_f1"] if v else 0.0
+        for v in (version, champion)
     )
     client.delete_registered_model_alias(name, "candidate")
     client.set_model_version_tag(
-        name,
-        version,
-        "gate",
-        f"challenger={challenger_f1:.3f} champion={champion_f1:.3f}",
+        name, version, "gate", f"challenger={new_f1:.3f} champion={old_f1:.3f}"
     )
-    if not passed:
+    if new_f1 < max(settings.f1_floor, old_f1 - settings.f1_tolerance):
         client.set_model_version_tag(name, version, "status", "archived")
         return False
-    if champion:
-        client.set_model_version_tag(name, champion.version, "status", "archived")
     client.set_registered_model_alias(name, "production", version)
+    if champion:
+        client.set_model_version_tag(name, champion, "status", "archived")
     client.set_model_version_tag(name, version, "status", "production")
     return True
 
 
 @dataclass(frozen=True)
 class ProductionModel:
-    """A model version with its decision threshold and training feature stats."""
-
     version: str
     estimator: HistGradientBoostingClassifier
     threshold: float
@@ -78,12 +64,11 @@ class ProductionModel:
             ),
         )
 
-    def score(self, f: Table) -> Table:
-        x = features.model_input(f)
-        # predict_proba rejects an empty matrix
+    def score(self, windows: Table) -> Table:
+        x = features.model_input(windows)
         fault_score = self.estimator.predict_proba(x)[:, 1] if len(x) else np.empty(0)
         return {
-            **f,
+            **windows,
             "fault_score": fault_score,
             "is_fault": fault_score >= self.threshold,
             "model_version": np.full(len(x), self.version, dtype=object),
@@ -91,21 +76,13 @@ class ProductionModel:
 
 
 def follow_production(current: ProductionModel | None) -> ProductionModel | None:
-    """The model behind the `production` alias; reloads only when the alias moved.
-
-    Serving and the scorer poll this, so the gate needs no list of consumers.
-    """
     try:
-        version = (
-            MlflowClient()
-            .get_model_version_by_alias(settings.model_name, "production")
-            .version
+        production = MlflowClient().get_model_version_by_alias(
+            settings.model_name, "production"
         )
-        return (
-            current
-            if current and current.version == version
-            else ProductionModel.load(version)
-        )
+        if current and current.version == production.version:
+            return current
+        return ProductionModel.load(production.version)
     except Exception as exc:
         print(f"production model not refreshed: {exc}")
         return current

@@ -4,9 +4,12 @@ version = "0.1.0"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "common",
+    "duckdb",
     "nats-py",
+    "numpy",
     "prometheus-client",
     "psycopg[binary]",
+    "pydantic",
 ]
 
 [tool.uv.sources]

@@ -1,25 +1,27 @@
 from collections import Counter
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 import numpy as np
 import psycopg
-from prefect import flow, task
+from prefect import Flow, State, flow, task
+from prefect.client.schemas.objects import FlowRun
+from prefect.states import Completed
+from pydantic import AfterValidator
 
-from common import features, sharding
+from common import quality, store, tables, watermark
 from common.config import settings
-from common.contract import apply_quality
-from pipeline.drift import check_drift
-from training.train import retrain
+from pipeline import drift
+from training import train
 
-QC_LOOKBACK = timedelta(hours=1)
-ALL_STATUSES = ("pending", "pass", "quarantine", "drop")
 HOUR = timedelta(hours=1)
+retrain = task(train.retrain)
+
+DataTime = Annotated[datetime, AfterValidator(lambda t: t.replace(tzinfo=None))]
 
 
-def notify(flow, flow_run, state) -> None:
-    """on_failure hook: tell the webhook which run failed and how to rerun it."""
+def notify(flow: Flow, flow_run: FlowRun, state: State) -> None:
     httpx.post(
         f"{settings.webhook_url}/notify",
         json={
@@ -30,105 +32,78 @@ def notify(flow, flow_run, state) -> None:
             "parameters": {k: str(v) for k, v in flow_run.parameters.items()},
         },
         timeout=5,
-    )
+    ).raise_for_status()
 
 
 @task(retries=2, retry_delay_seconds=5)
 def quality_gate(start: datetime, end: datetime) -> dict:
     with psycopg.connect() as conn:
-        judged = apply_quality(
-            features.load_readings(conn, start - QC_LOOKBACK, end, ALL_STATUSES)
+        judged = quality.judge(
+            store.load_readings(conn, start - HOUR, end, quality.EVERY)
         )
-        judged = features.filter_table(
+        verdicts = tables.where(
             judged, judged["event_ts"] >= np.datetime64(start, "us")
         )
-        columns = ("moteid", "event_ts", "qc_status", "qc_reason")
-        with conn.cursor() as cur:
-            cur.execute(
-                """CREATE TEMP TABLE qc (
-                       moteid smallint, event_ts timestamp,
-                       qc_status text, qc_reason text
-                   )"""
-            )
-            with cur.copy("COPY qc FROM STDIN") as copy:
-                for row in zip(*(judged[c].tolist() for c in columns), strict=True):
-                    copy.write_row(row)
-            cur.execute(
-                """UPDATE readings r
-                   SET qc_status = qc.qc_status, qc_reason = qc.qc_reason
-                   FROM qc WHERE r.moteid = qc.moteid AND r.event_ts = qc.event_ts"""
-            )
-    return dict(Counter(judged["qc_status"].tolist()))
+        conn.execute(
+            t"""UPDATE readings r SET qc_status = qc.status, qc_reason = qc.reason
+               FROM unnest(
+                   {verdicts["moteid"].tolist()}::smallint[],
+                   {verdicts["event_ts"].tolist()}::timestamp[],
+                   {verdicts["qc_status"].tolist()}::text[],
+                   {verdicts["qc_reason"].tolist()}::text[]
+               ) AS qc (moteid, event_ts, status, reason)
+               WHERE r.moteid = qc.moteid AND r.event_ts = qc.event_ts"""
+        )
+    return Counter(verdicts["qc_status"].tolist())
 
 
 @task(retries=2, retry_delay_seconds=5)
 def build_features(start: datetime, end: datetime) -> int:
-    """Recompute and upsert the range's windows; late readings (C09) land in theirs."""
     with psycopg.connect() as conn:
-        f = features.compute(conn, start, end)
-        features.upsert(conn, f)
-    return features.nrows(f)
+        windows = store.compute_features(conn, start, end)
+        conn.execute(
+            t"""DELETE FROM features
+                WHERE window_start >= {start} AND window_start < {end}"""
+        )
+        store.save_features(conn, windows)
+    return len(windows["moteid"])
 
 
-@task
-def retrain_and_gate(end: datetime) -> dict:
-    """A promotion moves the `production` alias; serving and the scorer poll for it."""
-    version, promoted = retrain(end)
-    return {"version": version, "promoted": promoted}
-
-
-@flow(on_failure=[notify], log_prints=True)
+@flow(on_failure=[notify], on_crashed=[notify], log_prints=True)
 def pipeline(
-    start: datetime | None = None,
-    end: datetime | None = None,
+    start: DataTime | None = None,
+    end: DataTime | None = None,
     fail_step: str | None = None,
-) -> dict:
-    with psycopg.connect(autocommit=True) as conn:
+) -> dict | State:
+    with psycopg.connect() as conn:
         state = dict(conn.execute("SELECT key, value FROM pipeline_state").fetchall())
-        ((newest,),) = conn.execute(
-            sharding.WATERMARK, (settings.idle_partition,)
-        ).fetchall()
-        ((oldest,),) = conn.execute("SELECT min(event_ts) FROM readings").fetchall()
-    if newest is None:
-        return {"skipped": "no readings yet"}
+        closed = watermark.closed_until(store.newest_per_partition(conn), HOUR)
+        pending = store.scalar(
+            conn,
+            t"""SELECT date_bin({HOUR}, min(event_ts), 'epoch') FROM readings
+                WHERE qc_status = 'pending'""",
+        )
     scheduled = start is None and end is None
-    start = start or state.get("processed_until") or features.floor_dt(oldest, HOUR)
-    closed = features.floor_dt(newest - settings.lateness, HOUR)
-    end = end or closed
-    if end <= start:
-        return {"skipped": f"no closed hour after {start}"}
+    unprocessed = filter(None, (state.get("processed_until"), pending))
+    start, end = start or min(unprocessed, default=None), end or closed
+    if start is None or end is None or end <= start:
+        return Completed(name="Skipped", message=f"no closed hour after {start}")
 
     result: dict[str, Any] = {"start": start, "end": end}
-    for name, step in (
-        ("quality_gate", quality_gate),
-        ("build_features", build_features),
-    ):
-        if fail_step == name:
-            raise RuntimeError(
-                f"chaos C11: step {name} forced to fail for [{start}, {end})"
-            )
-        result[name] = step(start, end)
-    result["drift"] = check_drift(end)
-    cooled_down = (
-        "last_retrain" not in state
-        or end - state["last_retrain"] >= settings.retrain_cooldown
-    )
-    if result["drift"] and cooled_down:
-        result["retrain"] = retrain_and_gate(end)
-
-    with psycopg.connect(autocommit=True) as conn:
-        if scheduled:
-            conn.execute(
-                """INSERT INTO pipeline_state VALUES ('processed_until', %s)
-                   ON CONFLICT (key)
-                   DO UPDATE SET
-                       value = greatest(pipeline_state.value, EXCLUDED.value)""",
-                (end,),
-            )
-        if "retrain" in result:
-            conn.execute(
-                """INSERT INTO pipeline_state VALUES ('last_retrain', %s)
-                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
-                (end,),
-            )
+    for step in (quality_gate, build_features):
+        if fail_step == step.name:
+            raise RuntimeError(f"chaos C11: {fail_step} forced to fail")
+        result[step.name] = step(start, end)
+    result["drift"] = drift.check_drift(end)
+    cooled = end - state.get("last_retrain", datetime.min) >= settings.retrain_cooldown
+    if result["drift"] and cooled:
+        result["retrain"] = retrain(end)
+    done = {"processed_until": scheduled, "last_retrain": "retrain" in result}
+    with psycopg.connect() as conn:
+        conn.cursor().executemany(
+            """INSERT INTO pipeline_state VALUES (%s, %s)
+               ON CONFLICT (key) DO UPDATE SET
+                   value = greatest(pipeline_state.value, EXCLUDED.value)""",
+            [(key, end) for key, happened in done.items() if happened],
+        )
     return result

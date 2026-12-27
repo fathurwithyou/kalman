@@ -1,15 +1,15 @@
 import asyncio
 import json
-import socket
-from functools import partial
+from dataclasses import dataclass
 from typing import LiteralString
 
 import nats
 import psycopg
+from nats.aio.msg import Msg
 
 from common import sharding
 from common.config import settings
-from ingest.streams import consume
+from ingest import streams
 
 INSERT_READING = """
     INSERT INTO readings
@@ -24,23 +24,27 @@ INSERT_DLQ = """
     ON CONFLICT (msg_id) DO NOTHING"""
 
 
-async def load() -> None:
+@dataclass(frozen=True)
+class Loader:
+    db: psycopg.AsyncConnection
+    insert: LiteralString
+
+    async def handle(self, msgs: list[Msg]) -> None:
+        async with self.db.cursor() as cur:
+            await cur.executemany(self.insert, [json.loads(msg.data) for msg in msgs])
+
+
+async def run() -> None:
     nc = await nats.connect(settings.nats_url, allow_reconnect=False)
     db = await psycopg.AsyncConnection.connect(autocommit=True)
-
-    async def store(msgs, sql: LiteralString) -> None:
-        async with db.cursor() as cur:
-            await cur.executemany(sql, [json.loads(m.data) for m in msgs])
-
-    partitions = sharding.owned(socket.gethostname())
-    for p in partitions:
-        await db.execute(sharding.LOCK, ("loader", p))
+    partitions = sharding.owned()
+    await db.execute(sharding.lock_query("loader", partitions))
+    readings, rejects = Loader(db, INSERT_READING), Loader(db, INSERT_DLQ)
     jobs = [
-        consume(nc, db, "CLEAN", "loader", partial(store, sql=INSERT_READING), p)
+        streams.consume(nc, db, "CLEAN", "loader", readings.handle, p)
         for p in partitions
     ]
     if 0 in partitions:
-        await db.execute(sharding.LOCK, ("dlq-loader", 0))
-        dlq = partial(store, sql=INSERT_DLQ)
-        jobs.append(consume(nc, db, "DLQ", "dlq-loader", dlq))
-    await asyncio.gather(*jobs, *([] if jobs else [asyncio.Event().wait()]))
+        await db.execute(sharding.lock_query("dlq-loader", [0]))
+        jobs.append(streams.consume(nc, db, "DLQ", "dlq-loader", rejects.handle))
+    await asyncio.gather(*jobs or [asyncio.Event().wait()])

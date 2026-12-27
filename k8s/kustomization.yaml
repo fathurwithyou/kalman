@@ -36,7 +36,10 @@ configMapGenerator:
   - name: prometheus-config
     files: [monitoring/prometheus.yml]
   - name: grafana-provisioning
-    files: [monitoring/datasources.yaml, monitoring/dashboards.yaml]
+    files:
+      - monitoring/datasources.yaml
+      - monitoring/dashboards.yaml
+      - monitoring/alerting.yaml
   - name: grafana-dashboards
     files: [monitoring/labsense.json]
 secretGenerator:

@@ -5,59 +5,54 @@ import numpy as np
 import psycopg
 from mlflow import MlflowClient
 from prefect import task
+from scipy.special import rel_entr
 from scipy.stats import ks_2samp
 
-from common import features, registry
+from common import registry
 from common.config import settings
+
+
+def psi(reference: np.ndarray, current: np.ndarray) -> float:
+    edges = np.unique(np.quantile(reference, np.linspace(0, 1, 11)))
+    shares = [
+        np.histogram(np.clip(x, edges[0], edges[-1]), edges)[0] / len(x)
+        for x in (reference, current)
+    ]
+    expected, actual = np.clip(shares, 1e-4, None)
+    return float((rel_entr(actual, expected) + rel_entr(expected, actual)).sum())
 
 
 @task(retries=2, retry_delay_seconds=5)
 def check_drift(end: datetime) -> bool:
-    """Per feature: PSI on reference deciles, confirmed by the KS statistic.
-
-    Compares the last `drift_window` of served features with the production model's
-    training sample.
-    """
-    run_id = (
-        MlflowClient()
-        .get_model_version_by_alias(settings.model_name, "production")
-        .run_id
-    )
+    client, name = MlflowClient(), settings.model_name
+    version = client.get_registered_model(name).aliases.get("production")
+    if version is None:
+        return False
+    run_id = client.get_model_version(name, version).run_id
     reference = mlflow.artifacts.load_dict(f"runs:/{run_id}/{registry.REFERENCE}")
     start = end - settings.drift_window
-    with psycopg.connect() as conn:
-        rows = conn.execute(
-            "SELECT data FROM features WHERE window_start >= %s AND window_start < %s",
-            (start, end),
+    with psycopg.connect() as conn, conn.cursor() as cur:
+        served = cur.execute(
+            t"""SELECT key, array_agg(value::float8)
+                FROM features, jsonb_each_text(data)
+                WHERE window_start >= {start} AND window_start < {end}
+                  AND value IS NOT NULL
+                GROUP BY key"""
         ).fetchall()
-        if len(rows) < settings.drift_min_windows:
+        if max((len(v) for _, v in served), default=0) < settings.drift_min_windows:
             return False
-        dicts = [data for (data,) in rows]
-        report = []
-        for name in features.FEATURES:
-            ref = np.asarray(reference[name], dtype=float)
-            cur = np.asarray(
-                [d[name] for d in dicts if d.get(name) is not None], dtype=float
+        report = [
+            (
+                start,
+                end,
+                feature,
+                shift := psi(np.array(reference[feature]), np.array(values)),
+                ks := float(ks_2samp(reference[feature], values).statistic),
+                shift > settings.psi_threshold and ks > settings.ks_threshold,
             )
-            edges = np.unique(np.quantile(ref, np.linspace(0, 1, 11)))
-            shares = [
-                np.histogram(np.clip(x, edges[0], edges[-1]), edges)[0] / len(x)
-                for x in (ref, cur)
-            ]
-            expected, actual = np.clip(shares, 1e-4, None)
-            psi = float(np.sum((actual - expected) * np.log(actual / expected)))
-            ks = float(ks_2samp(ref, cur).statistic)
-            report.append(
-                (
-                    start,
-                    end,
-                    name,
-                    psi,
-                    ks,
-                    psi > settings.psi_threshold and ks > settings.ks_threshold,
-                )
-            )
-        conn.cursor().executemany(
+            for feature, values in served
+        ]
+        cur.executemany(
             """INSERT INTO drift_reports
                    (window_from, window_to, feature, psi, ks, drifted)
                VALUES (%s, %s, %s, %s, %s, %s)""",

@@ -38,7 +38,6 @@ test:
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
-    # A GitLab without a container registry leaves CI_REGISTRY* empty: build only.
     - docker build -f "$DOCKERFILE" -t "${CI_REGISTRY_IMAGE:-labsense}/$NAME:$CI_COMMIT_SHORT_SHA" .
     - |
       if [ -n "$CI_REGISTRY" ] && [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then

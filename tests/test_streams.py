@@ -1,6 +1,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from nats.js.errors import APIError
@@ -14,8 +15,6 @@ class Stop(Exception):
 
 
 class FakeNats:
-    """Records the calls `consume` makes, in order, and stops at the first fetch."""
-
     def __init__(self, reset_error: Exception | None = None) -> None:
         self.calls: list[str] = []
         self.reset_error = reset_error
@@ -41,7 +40,9 @@ class FakeNats:
 
 
 def run(nc: FakeNats) -> None:
-    asyncio.run(consume(nc, nc, "RAW", "validator", None, 3))  # ty: ignore[invalid-argument-type]
+    asyncio.run(
+        consume(cast(Any, nc), cast(Any, nc), "RAW", "validator", cast(Any, None), 3)
+    )
 
 
 def test_rewinds_before_the_first_fetch():
@@ -63,7 +64,16 @@ def test_a_refused_rewind_stops_the_consumer():
 
 
 def test_malformed_envelopes_go_to_the_dlq_instead_of_crashing(monkeypatch):
-    bodies = [b"5", b"[]", b"not json", b'{"line": "x"}', b'{"msg_id": "a", "line": 5}']
+    bodies = [
+        b"5",
+        b"[]",
+        b"not json",
+        b'{"line": "x"}',
+        b'{"msg_id": "a", "line": 5}',
+        b'{"msg_id": "a\\nb", "line": "x"}',
+        b'{"msg_id": "a", "line": "x\\u0000"}',
+        b'{"msg_id": "a", "line": "x\\ud800"}',
+    ]
     published, archived = [], []
 
     class Broker:
@@ -73,13 +83,13 @@ def test_malformed_envelopes_go_to_the_dlq_instead_of_crashing(monkeypatch):
         async def publish(self, subject, payload, headers):
             published.append((subject, json.loads(payload)["reason"]))
 
-        async def execute(self, sql, params):
+        async def execute(self, sql):
             pass
 
     async def connect(*args, **kwargs):
         return Broker()
 
-    async def consume_once(nc, lock, stream, name, handle, partition):
+    async def consume_once(nc, lock_holder, stream, name, handle, partition):
         if partition == 0:
             await handle(
                 [
@@ -93,8 +103,8 @@ def test_malformed_envelopes_go_to_the_dlq_instead_of_crashing(monkeypatch):
 
     monkeypatch.setattr(validate.nats, "connect", connect)
     monkeypatch.setattr(validate.psycopg.AsyncConnection, "connect", connect)
-    monkeypatch.setattr(validate, "consume", consume_once)
-    monkeypatch.setattr(validate, "_write_archive", archived.extend)
-    asyncio.run(validate.validate())
+    monkeypatch.setattr(validate.streams, "consume", consume_once)
+    monkeypatch.setattr(validate, "write_archive", archived.extend)
+    asyncio.run(validate.run())
     assert published == [("dlq.R1", "R1:bad_envelope")] * len(bodies)
-    assert [row["msg_id"] for row in archived] == [f"seq-{i}" for i in range(5)]
+    assert [row[0] for row in archived] == [f"seq-{i}" for i in range(8)]

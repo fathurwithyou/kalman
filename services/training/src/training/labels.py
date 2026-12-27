@@ -1,83 +1,53 @@
-from datetime import timedelta
-
 import numpy as np
 
-from common import features
+from common import features, tables
 from common.config import settings
-from common.contract import Table
+from common.tables import Table
 
 NATURAL_FAULT_TEMP = 60.0
 MIN_FAULT_DELTA = 2.0
 INJECTIONS = ("offset", "spike", "drift", "global_shift", "global_noise")
-HOUR_US = 3_600 * 1_000_000
+HOUR_US = 3_600_000_000
 
 
-def labelled_windows(
+def label_windows(
     readings: Table, seed: int, locs: Table, per_day: float | None = None
 ) -> tuple[Table, np.ndarray]:
-    """Inject synthetic faults and room changes, then build window features and labels.
-
-    A window is faulty if it holds an injected fault of at least MIN_FAULT_DELTA,
-    or natural battery death.
-    """
     rng = np.random.default_rng(seed)
-    n = features.nrows(readings)
-    moteid = readings["moteid"].astype(np.int64)
-    event_ts_us = readings["event_ts"].astype("datetime64[us]").astype(np.int64)
-    temperature = features.to_float(readings["temperature"]).copy()
-    unique_motes = np.unique(moteid)
-    first = int(event_ts_us.min())
-    last = int(event_ts_us.max()) - 6 * HOUR_US
-    faulty = np.zeros(n, dtype=bool)
+    moteid, event_ts = readings["moteid"], readings["event_ts"].astype("M8[us]")
+    temperature = tables.to_float(readings["temperature"])
+    faulty = np.zeros(len(moteid), dtype=bool)
+    motes, now = np.unique(moteid), event_ts.astype(np.int64)
+    first, last = int(now.min()), int(now.max()) - 6 * HOUR_US
     events = settings.fault_events
-    if per_day is not None:  # offline evaluation: scale with the hours that hold data
-        events = max(1, round(len(np.unique(event_ts_us // HOUR_US)) / 24 * per_day))
+    if per_day is not None:
+        events = max(1, round(len(np.unique(now // HOUR_US)) / 24 * per_day))
 
     for kind in rng.choice(INJECTIONS, size=events):
-        start = int(first + (last - first) * rng.random())
+        onset = int(first + (last - first) * rng.random())
         duration = int(rng.uniform(1, 6) * HOUR_US)
-        span = (event_ts_us >= start) & (event_ts_us <= start + duration)
-        sensor = span & (moteid == int(rng.choice(unique_motes)))
+        room = (now >= onset) & (now <= onset + duration)
+        sensor = room & (moteid == rng.choice(motes))
         match kind:
             case "global_shift":
-                mask = span
-                delta = np.full(int(mask.sum()), rng.uniform(2, 8), dtype=np.float64)
+                hit, delta = room, rng.uniform(2, 8)
             case "global_noise":
-                mask = span
-                delta = rng.normal(0, 0.5, int(mask.sum()))
+                hit, delta = room, rng.normal(0, 0.5, room.sum())
             case "offset":
-                mask = sensor
-                delta = np.full(
-                    int(mask.sum()),
-                    rng.choice([-1, 1]) * rng.uniform(2, 8),
-                    dtype=np.float64,
-                )
+                hit, delta = sensor, rng.choice([-1, 1]) * rng.uniform(2, 8)
             case "spike":
-                mask = sensor & (rng.random(n) < 0.2)
-                delta = rng.uniform(10, 40, int(mask.sum()))
-            case "drift":
-                mask = sensor
-                delta = rng.uniform(4, 10) * (event_ts_us[mask] - start) / duration
+                hit = sensor & (rng.random(len(sensor)) < 0.2)
+                delta = rng.uniform(10, 40, hit.sum())
             case _:
-                raise ValueError(f"unknown injection kind {kind!r}")
-        temperature[mask] += delta
+                hit = sensor
+                delta = rng.uniform(4, 10) * (now[hit] - onset) / duration
+        temperature[hit] += delta
         if not kind.startswith("global"):
-            idx = np.flatnonzero(mask)
-            faulty[idx[np.abs(delta) >= MIN_FAULT_DELTA]] = True
+            faulty[hit] |= np.abs(delta) >= MIN_FAULT_DELTA
 
-    mutated: Table = {
-        "moteid": moteid,
-        "event_ts": readings["event_ts"],
-        "temperature": temperature,
-        "humidity": readings["humidity"],
-        "voltage": readings["voltage"],
-    }
-    f = features.build(mutated, locs)
-
-    window_us = features.WINDOW // timedelta(microseconds=1)
-    bad_windows = event_ts_us[faulty] // window_us * window_us
-    injected = set(zip(moteid[faulty].tolist(), bad_windows.tolist(), strict=True))
-    starts = f["window_start"].astype("datetime64[us]").astype(np.int64)
-    keys = zip(f["moteid"].tolist(), starts.tolist(), strict=True)
-    y = np.array([key in injected for key in keys], dtype=bool)
-    return f, (y | (f["temp_mean"] > NATURAL_FAULT_TEMP)).astype(np.int64)
+    windows = features.build(readings | {"temperature": temperature}, locs)
+    starts = event_ts[faulty].astype(f"M8[{features.WINDOW.seconds}s]").astype("M8[us]")
+    injected = set(zip(moteid[faulty].tolist(), starts.tolist(), strict=True))
+    keys = tables.rows(windows, "moteid", "window_start")
+    y = [key in injected for key in keys]
+    return windows, (y | (windows["temp_mean"] > NATURAL_FAULT_TEMP)).astype(np.int64)

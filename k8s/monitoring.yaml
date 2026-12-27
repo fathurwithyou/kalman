@@ -67,6 +67,7 @@ spec:
           volumeMounts:
             - {name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasources.yaml, subPath: datasources.yaml}
             - {name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml, subPath: dashboards.yaml}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/alerting/alerting.yaml, subPath: alerting.yaml}
             - {name: dashboards, mountPath: /var/lib/grafana/dashboards}
       volumes:
         - name: provisioning

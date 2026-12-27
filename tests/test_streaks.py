@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from common import alerting, features
+from common import features, streaks
 from common.config import settings
 from scorer.alerts import outside_cooldown
 
@@ -12,7 +12,6 @@ def window(k: int) -> datetime:
 
 
 def faulty(flags: dict[int, str]) -> list[tuple[int, datetime]]:
-    """One window per character: F faulty, o healthy, space not scored."""
     return [
         (m, window(k))
         for m, line in flags.items()
@@ -23,7 +22,7 @@ def faulty(flags: dict[int, str]) -> list[tuple[int, datetime]]:
 
 def test_streak_needs_adjacent_faulty_windows_of_one_mote():
     windows = faulty({1: "FFFF", 2: "FFoF", 3: "FF F"})
-    assert alerting.streak_ends(windows) == [(1, window(2)), (1, window(3))]
+    assert streaks.ends(windows) == [(1, window(2)), (1, window(3))]
 
 
 def test_one_alert_per_mote_per_cooldown():

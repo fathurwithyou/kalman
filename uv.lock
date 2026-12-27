@@ -272,6 +272,7 @@ version = "0.1.0"
 source = { editable = "services/chaos" }
 dependencies = [
     { name = "common", extra = ["registry"] },
+    { name = "duckdb" },
     { name = "httpx" },
     { name = "mlflow-skinny" },
     { name = "numpy" },
@@ -282,6 +283,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "common", extras = ["registry"], editable = "libs/common" },
+    { name = "duckdb" },
     { name = "httpx" },
     { name = "mlflow-skinny" },
     { name = "numpy" },
@@ -383,9 +385,11 @@ name = "common"
 version = "0.1.0"
 source = { editable = "libs/common" }
 dependencies = [
+    { name = "annotated-types" },
     { name = "duckdb" },
     { name = "numpy" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
 
@@ -399,11 +403,13 @@ registry = [
 
 [package.metadata]
 requires-dist = [
+    { name = "annotated-types" },
     { name = "duckdb" },
     { name = "mlflow-skinny", marker = "extra == 'registry'" },
     { name = "numpy" },
     { name = "pandas", marker = "extra == 'registry'" },
     { name = "psycopg", extras = ["binary"] },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "scikit-learn", marker = "extra == 'registry'" },
     { name = "skops", marker = "extra == 'registry'" },
@@ -964,17 +970,23 @@ version = "0.1.0"
 source = { editable = "services/ingest" }
 dependencies = [
     { name = "common" },
+    { name = "duckdb" },
     { name = "nats-py" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "common", editable = "libs/common" },
+    { name = "duckdb" },
     { name = "nats-py" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "psycopg", extras = ["binary"] },
+    { name = "pydantic" },
 ]
 
 [[package]]
@@ -1604,6 +1616,7 @@ dependencies = [
     { name = "numpy" },
     { name = "prefect-client" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
     { name = "scipy" },
     { name = "training" },
 ]
@@ -1616,6 +1629,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "prefect-client", specifier = ">=3.9.6,<3.10" },
     { name = "psycopg", extras = ["binary"] },
+    { name = "pydantic" },
     { name = "scipy" },
     { name = "training", editable = "services/training" },
 ]
@@ -2294,6 +2308,7 @@ source = { editable = "services/scorer" }
 dependencies = [
     { name = "common", extra = ["registry"] },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
 ]
@@ -2302,6 +2317,7 @@ dependencies = [
 requires-dist = [
     { name = "common", extras = ["registry"], editable = "libs/common" },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "psycopg", extras = ["binary"] },
 ]
@@ -2313,6 +2329,7 @@ source = { editable = "services/serving" }
 dependencies = [
     { name = "common", extra = ["registry"] },
     { name = "fastapi" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "uvicorn" },
@@ -2322,6 +2339,7 @@ dependencies = [
 requires-dist = [
     { name = "common", extras = ["registry"], editable = "libs/common" },
     { name = "fastapi" },
+    { name = "numpy" },
     { name = "prometheus-client" },
     { name = "pydantic" },
     { name = "uvicorn" },
@@ -2629,6 +2647,7 @@ source = { editable = "services/webhook" }
 dependencies = [
     { name = "fastapi" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pydantic" },
     { name = "uvicorn" },
 ]
 
@@ -2636,6 +2655,7 @@ dependencies = [
 requires-dist = [
     { name = "fastapi" },
     { name = "psycopg", extras = ["binary"] },
+    { name = "pydantic" },
     { name = "uvicorn" },
 ]
 

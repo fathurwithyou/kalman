@@ -2,7 +2,7 @@ import argparse
 import asyncio
 
 from common.config import settings
-from streamer.replay import run
+from streamer import replay
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source", default="stream", help="data split to replay")
@@ -12,4 +12,4 @@ parser.add_argument(
     "--replay", help="session id to replay with the same seed and start point"
 )
 args = parser.parse_args()
-asyncio.run(run(args.source, args.seed, args.speedup, args.replay))
+asyncio.run(replay.run(args.source, args.seed, args.speedup, args.replay))

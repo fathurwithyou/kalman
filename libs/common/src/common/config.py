@@ -1,9 +1,6 @@
-import os
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
-import duckdb
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,12 +10,14 @@ class Settings(BaseSettings):
     )
 
     nats_url: str = "nats://localhost:4222"
-    raw_uri: str = "s3://raw/intel-lab?endpoint_override=localhost:8333&scheme=http"
+    raw_uri: str = "s3://raw/intel-lab"
+    duckdb: dict[str, str | float | list[str]] = {}
     webhook_url: str = "http://localhost:8001"
     serve_url: str = "http://localhost:8000"
     prometheus_url: str = "http://localhost:9090"
     data_dir: Path = Path("data")
     model_name: str = "labsense-fault"
+    metrics_port: int = 9100
 
     speedup: float = 60.0
     max_sleep: timedelta = timedelta(seconds=5)
@@ -48,32 +47,9 @@ class Settings(BaseSettings):
     ks_threshold: float = 0.1
     retrain_cooldown: timedelta = timedelta(hours=12)
 
+    @property
+    def splits_dir(self) -> Path:
+        return self.data_dir / "splits"
+
 
 settings = Settings()
-
-
-def s3_connect(uri: str) -> tuple[duckdb.DuckDBPyConnection, str]:
-    """Open a DuckDB connection configured for an S3 (or local) raw archive URI."""
-    con = duckdb.connect()
-    if ext_dir := os.environ.get("DUCKDB_EXTENSION_DIRECTORY"):
-        con.execute(f"SET extension_directory = '{ext_dir}'")
-    parsed = urlparse(uri)
-    if parsed.scheme != "s3":
-        return con, parsed.path
-    params = parse_qs(parsed.query)
-    endpoint = params.get("endpoint_override", [""])[0]
-    use_ssl = params.get("scheme", ["https"])[0] == "https"
-    con.execute("LOAD httpfs")
-    opts = [
-        "TYPE S3",
-        f"KEY_ID '{os.environ.get('AWS_ACCESS_KEY_ID', '')}'",
-        f"SECRET '{os.environ.get('AWS_SECRET_ACCESS_KEY', '')}'",
-        f"REGION '{os.environ.get('AWS_DEFAULT_REGION', 'us-east-1')}'",
-        "URL_STYLE 'path'",
-        f"USE_SSL {'true' if use_ssl else 'false'}",
-    ]
-    if endpoint:
-        opts.append(f"ENDPOINT '{endpoint}'")
-    con.execute(f"CREATE SECRET ({', '.join(opts)})")
-    base = f"s3://{parsed.netloc}{parsed.path}".rstrip("/")
-    return con, base

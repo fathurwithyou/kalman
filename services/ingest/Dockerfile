@@ -7,12 +7,13 @@ COPY libs/common libs/common
 COPY services/ingest services/ingest
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --package ingest --frozen --no-dev --no-editable && \
-    .venv/bin/python -c "import duckdb; duckdb.execute(\"SET extension_directory='/app/.duckdb'; INSTALL httpfs\")"
+    .venv/bin/python -c "import duckdb; duckdb.execute('INSTALL httpfs')"
 
 FROM python:3.14.10-slim
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin labsense
 WORKDIR /app
-ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 HOME=/tmp DUCKDB_EXTENSION_DIRECTORY=/app/.duckdb
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 HOME=/tmp
 COPY --from=build /app/.venv .venv
-COPY --from=build /app/.duckdb .duckdb
+COPY --from=build /root/.duckdb /tmp/.duckdb
 USER 10001
+STOPSIGNAL SIGINT

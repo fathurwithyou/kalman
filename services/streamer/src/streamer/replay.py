@@ -7,239 +7,158 @@ import random
 import signal
 import time
 import uuid
-from collections import deque
-from datetime import UTC, datetime
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
 
 import nats
-import nats.errors
-import nats.js.errors
 import psycopg
-import yaml
-from pydantic import ValidationError
+from psycopg.rows import class_row
 
 from common import sharding
 from common.config import settings
-from streamer.scenario import MOTEID, MUTATING, Scenario
+from streamer.publisher import Publisher, event_meta
+from streamer.scenario import MUTATING, Injection, ScenarioFile
 
 
-def event_meta(line: str) -> tuple[datetime | None, int | None]:
-    """Lenient event time and moteid for pacing and targeting; ingest validates."""
-    parts = line.split(" ")
-    try:
-        ts = datetime.fromisoformat(f"{parts[0]} {parts[1]}").replace(tzinfo=None)
-    except ValueError, IndexError:
-        ts = None
-    return ts, int(parts[MOTEID]) if len(parts) > MOTEID and parts[
-        MOTEID
-    ].isdigit() else None
+@dataclass(frozen=True)
+class Session:
+    seed: int
+    start_line: int
+    speedup: float
+    source: str
+    session_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
+    @classmethod
+    def new(cls, source: str, seed: int | None, speedup: float) -> Session:
+        manifest = json.loads((settings.splits_dir / "manifest.json").read_text())
+        seed = random.SystemRandom().randrange(2**31) if seed is None else seed
+        start_line = random.Random(seed).randrange(manifest[source]["rows"])
+        return cls(seed, start_line, speedup, source)
 
-class Streamer:
-    """Publishes lines to JetStream and keeps the truth log of everything it altered."""
-
-    def __init__(self, js, db: psycopg.AsyncConnection, session_id: str) -> None:
-        self.js, self.db, self.session_id = js, db, session_id
-        self.seq = 0
-        self.truth: list[tuple] = []
-        self.recent: deque[str] = deque(maxlen=10_000)
-
-    async def send(self, line: str) -> str:
-        self.seq += 1
-        msg_id = f"{self.session_id}-{self.seq}"
-        _, moteid = event_meta(line)
-        payload = json.dumps(
-            {"msg_id": msg_id, "sent_at": datetime.now(UTC).isoformat(), "line": line}
-        ).encode()
-        subject = f"sensors.raw.{sharding.partition_of(moteid)}.{moteid or 'unknown'}"
-        for attempt in range(6):
-            try:
-                await self.js.publish(
-                    subject,
-                    payload,
-                    headers={"Nats-Msg-Id": msg_id},
-                )
-                break
-            except nats.errors.TimeoutError, nats.js.errors.APIError:
-                if attempt == 5:
-                    raise
-                await asyncio.sleep(0.2 * 2**attempt)
-        self.recent.append(line)
-        return msg_id
-
-    def log(
-        self,
-        msg_id: str | None,
-        scenario: str,
-        kind: str,
-        original: str,
-        injected: str | None,
-    ) -> None:
-        ts, moteid = event_meta(original)
-        self.truth.append(
-            (self.session_id, msg_id, scenario, kind, moteid, ts, original, injected)
+    @classmethod
+    async def repeat(cls, db: psycopg.AsyncConnection, session_id: str) -> Session:
+        cur = await db.cursor(row_factory=class_row(cls)).execute(
+            t"""SELECT seed, start_line, speedup, source FROM sessions
+                WHERE session_id = {session_id}"""
         )
+        if session := await cur.fetchone():
+            return session
+        raise SystemExit(f"unknown session {session_id}")
 
-    async def flush(self) -> None:
-        async with self.db.cursor() as cur:
-            await cur.executemany(
-                """INSERT INTO truth_log (session_id, msg_id, scenario, kind,
-                                        moteid, event_ts, original, injected)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-                self.truth,
+
+class Replay:
+    def __init__(self, publisher: Publisher, speedup: float) -> None:
+        self.publisher, self.speedup = publisher, speedup
+        self.scenarios = ScenarioFile(settings.scenario_file)
+        self.now: datetime | None = None
+        self.due = self.last_tick = time.monotonic()
+        self.held: list[tuple[datetime, int, tuple]] = []
+        self.order = itertools.count()
+
+    async def run(self, lines: Iterable[str], stop: asyncio.Event) -> None:
+        try:
+            for line in lines:
+                if stop.is_set():
+                    break
+                await self.step(line.rstrip("\r\n"))
+            while self.held:
+                await self.release()
+        finally:
+            await self.publisher.flush()
+
+    async def step(self, line: str) -> None:
+        if time.monotonic() - self.last_tick > 1:
+            self.last_tick = time.monotonic()
+            self.scenarios.refresh(self.now)
+            await self.publisher.flush()
+        ts, moteid = event_meta(line)
+        if ts is None:
+            await self.publisher.emit(line, line, [], self.scenarios.current.id)
+            return
+        active = [i for i in self.scenarios.current.injections if i.active(ts)]
+        await self.pace(ts, active)
+        while self.held and self.held[0][0] <= ts:
+            await self.release()
+        await self.inject(line, ts, moteid, active)
+
+    async def pace(self, ts: datetime, active: list[Injection]) -> None:
+        burst = max((i.magnitude for i in active if i.kind == "burst"), default=1.0)
+        gap = (ts - (self.now or ts)).total_seconds() / (self.speedup * burst)
+        self.due += min(max(gap, 0.0), settings.max_sleep.total_seconds())
+        await asyncio.sleep(max(0.0, self.due - time.monotonic()))
+        self.now = ts
+
+    async def release(self) -> None:
+        _, _, message = heapq.heappop(self.held)
+        await self.publisher.emit(*message)
+
+    async def inject(
+        self,
+        line: str,
+        ts: datetime,
+        moteid: int | None,
+        active: list[Injection],
+    ) -> None:
+        scenario = self.scenarios.current.id
+        for injection in active:
+            if injection.kind == "duplicate" and injection.fire_once():
+                for old in list(self.publisher.recent)[-int(injection.magnitude) :]:
+                    await self.publisher.emit(old, old, ["duplicate"], scenario)
+        mutating = [i for i in active if i.kind in MUTATING]
+        versions = list(
+            itertools.accumulate(
+                mutating,
+                lambda parts, i: parts and i.apply(parts, ts, moteid),
+                initial=line.split(" "),
             )
-            await cur.execute(
-                "UPDATE sessions SET sent = %s WHERE session_id = %s",
-                (self.seq, self.session_id),
+        )
+        kinds: list[str] = [
+            injection.kind
+            for injection, (before, after) in zip(
+                mutating, itertools.pairwise(versions), strict=True
             )
-        self.truth.clear()
+            if before != after
+        ]
+        injected = " ".join(versions[-1]) if versions[-1] else None
+        delays = [i.late_delay(moteid) for i in active if i.kind == "late"]
+        if injected and any(delays):
+            message = (line, injected, [*kinds, "late"], scenario)
+            due = ts + max(filter(None, delays))
+            heapq.heappush(self.held, (due, next(self.order), message))
+        else:
+            await self.publisher.emit(line, injected, kinds, scenario)
 
 
 async def run(
     source: str, seed: int | None, speedup: float, replay: str | None
 ) -> None:
-    db = await psycopg.AsyncConnection.connect(autocommit=True)
-    await db.execute(sharding.LOCK, ("streamer", 0))
-    start_line = None
-    if replay:
-        cur = await db.execute(
-            """SELECT seed, start_line, speedup, source FROM sessions
-               WHERE session_id = %s""",
-            (replay,),
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    async with (
+        await psycopg.AsyncConnection.connect(autocommit=True) as db,
+        await nats.connect(settings.nats_url) as nc,
+    ):
+        await db.execute(sharding.lock_query("streamer", [0]))
+        session = (
+            await Session.repeat(db, replay)
+            if replay
+            else Session.new(source, seed, speedup)
         )
-        row = await cur.fetchone()
-        if row is None:
-            raise SystemExit(f"unknown session {replay}")
-        seed, start_line, speedup, source = row
-    split_path = settings.data_dir / "splits" / f"{source}.txt.gz"
-    if start_line is None:
-        manifest = json.loads(split_path.with_name("manifest.json").read_text())
-        total_lines = manifest[source]["rows"]
-        seed = random.SystemRandom().randrange(2**31) if seed is None else seed
-        start_line = random.Random(seed).randrange(total_lines)
-    session_id = uuid.uuid4().hex[:8]
-    with gzip.open(split_path, "rt") as fh:
-        stream_iter = itertools.islice(fh, start_line, None)
-        first_raw = next(stream_iter, None)
-        if first_raw is None:
-            raise SystemExit(f"start_line {start_line} past end of {source}")
-        first_line = first_raw.rstrip("\r\n")
-        start_ts, _ = event_meta(first_line)
-        await db.execute(
-            """INSERT INTO sessions
-                   (session_id, seed, start_line, start_event_ts, speedup, source)
-               VALUES (%s, %s, %s, %s, %s, %s)""",
-            (session_id, seed, start_line, start_ts, speedup, source),
-        )
-        print(
-            json.dumps(
-                {
-                    "session_id": session_id,
-                    "seed": seed,
-                    "start_line": start_line,
-                    "speedup": speedup,
-                }
+        with gzip.open(settings.splits_dir / f"{session.source}.txt.gz", "rt") as fh:
+            lines = itertools.islice(fh, session.start_line, None)
+            first = next(lines)
+            await db.execute(
+                t"""INSERT INTO sessions (session_id, seed, start_line, start_event_ts,
+                                          speedup, source)
+                    VALUES ({session.session_id}, {session.seed}, {session.start_line},
+                            {event_meta(first)[0]}, {session.speedup},
+                            {session.source})"""
             )
-        )
-
-        nc = await nats.connect(settings.nats_url)
-        streamer = Streamer(nc.jetstream(), db, session_id)
-        scenario, scenario_mtime = Scenario(), None
-        held: list[tuple[datetime, int, str, str]] = []
-        now = previous = start_ts or datetime.min
-        due = last_check = time.monotonic()
-        stop = asyncio.Event()
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-
-        for raw_line in itertools.chain([first_line], stream_iter):
-            if stop.is_set():
-                break
-            line = raw_line.rstrip("\r\n")
-            ts, moteid = event_meta(line)
-            active = [i for i in scenario.injections if i.active(ts)]
-            if ts:
-                rate = speedup * max(
-                    (i.magnitude for i in active if i.kind == "burst"), default=1.0
-                )
-                gap = max((ts - previous).total_seconds(), 0.0) / rate
-                due += min(gap, settings.max_sleep.total_seconds())
-                await asyncio.sleep(max(0.0, due - time.monotonic()))
-                now = previous = ts
-
-            if time.monotonic() - last_check > 1:
-                last_check = time.monotonic()
-                mtime = (
-                    settings.scenario_file.stat().st_mtime
-                    if settings.scenario_file.exists()
-                    else None
-                )
-                if mtime != scenario_mtime:
-                    scenario_mtime = mtime
-                    try:
-                        text = settings.scenario_file.read_text() if mtime else "{}"
-                        scenario = Scenario.model_validate(yaml.safe_load(text))
-                        for injection in scenario.injections:
-                            injection.arm(now)
-                        print(f"scenario {scenario.id} armed at data time {now}")
-                    except (yaml.YAMLError, ValidationError) as exc:
-                        print(
-                            f"scenario file rejected, keeping the previous one: {exc}"
-                        )
-                await streamer.flush()
-
-            while held and held[0][0] <= now:
-                _, _, late_line, late_scenario = heapq.heappop(held)
-                streamer.log(
-                    await streamer.send(late_line),
-                    late_scenario,
-                    "late",
-                    late_line,
-                    late_line,
-                )
-
-            parts, delay, applied = line.split(" "), None, []
-            for injection in active:
-                if injection.kind == "duplicate" and injection.fire_once():
-                    for old in list(streamer.recent)[-int(injection.magnitude) :]:
-                        streamer.log(
-                            await streamer.send(old),
-                            scenario.id,
-                            "duplicate",
-                            old,
-                            old,
-                        )
-                elif injection.kind == "late":
-                    delay = injection.late_delay(moteid) or delay
-                elif injection.kind in MUTATING:
-                    assert ts, "an injection is only active on a line with a timestamp"
-                    altered = injection.apply(parts, ts, moteid)
-                    if altered != parts:
-                        applied.append(injection.kind)
-                    if altered is None:
-                        break
-                    parts = altered
-
-            if "stop" in applied:
-                streamer.log(None, scenario.id, "stop", line, None)
-            elif delay:
-                heapq.heappush(
-                    held, (now + delay, len(held), " ".join(parts), scenario.id)
-                )
-            else:
-                msg_id = await streamer.send(" ".join(parts))
-                if applied:
-                    streamer.log(
-                        msg_id, scenario.id, "+".join(applied), line, " ".join(parts)
-                    )
-
-        for _, _, late_line, late_scenario in sorted(held):
-            streamer.log(
-                await streamer.send(late_line),
-                late_scenario,
-                "late",
-                late_line,
-                late_line,
+            print(json.dumps(asdict(session)))
+            publisher = Publisher(nc.jetstream(), db, session.session_id)
+            await Replay(publisher, session.speedup).run(
+                itertools.chain([first], lines), stop
             )
-        await streamer.flush()
-        print(f"session {session_id} finished: {streamer.seq} messages sent")
-        await nc.drain()
+        print(f"session {session.session_id} finished: {publisher.sent} sent")
         await stop.wait()

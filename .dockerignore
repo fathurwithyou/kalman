@@ -1,4 +1,3 @@
-# Allowlist: only what the image needs (keeps dataset.zip and data/raw out of the build context)
 *
 !pyproject.toml
 !uv.lock

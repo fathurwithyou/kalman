@@ -1,8 +1,10 @@
 import time
+from collections.abc import Awaitable, Callable
 
 import nats
 import nats.errors
 import psycopg
+from nats.aio.msg import Msg
 from nats.js.api import (
     AckPolicy,
     ConsumerConfig,
@@ -24,34 +26,29 @@ PENDING = Gauge(
 
 
 async def setup() -> None:
-    nc = await nats.connect(settings.nats_url)
-    for name, subject in STREAMS.items():
-        await nc.jetstream().add_stream(
-            StreamConfig(
-                name=name,
-                subjects=[subject],
-                storage=StorageType.FILE,
-                discard=DiscardPolicy.NEW,
-                max_age=7 * 24 * 3600,
-                max_bytes=2 * 1024**3,
-                duplicate_window=120,
+    async with await nats.connect(settings.nats_url) as nc:
+        for name, subject in STREAMS.items():
+            await nc.jetstream().add_stream(
+                StreamConfig(
+                    name=name,
+                    subjects=[subject],
+                    storage=StorageType.FILE,
+                    discard=DiscardPolicy.NEW,
+                    max_age=7 * 24 * 3600,
+                    max_bytes=2 * 1024**3,
+                    duplicate_window=120,
+                )
             )
-        )
-    await nc.close()
 
 
 async def consume(
     nc: nats.NATS,
-    lock: psycopg.AsyncConnection,
+    lock_holder: psycopg.AsyncConnection,
     stream: str,
     name: str,
-    handle,
+    handle: Callable[[list[Msg]], Awaitable[None]],
     partition: int | None = None,
 ) -> None:
-    """Fetch, handle(batch), ack, forever. `handle` may see a batch twice.
-
-    One consumer per partition; `lock` must already hold (name, partition or 0).
-    """
     subject, durable = STREAMS[stream], name
     if partition is not None:
         subject, durable = f"{subject[:-1]}{partition}.*", f"{name}-{partition}"
@@ -65,7 +62,7 @@ async def consume(
     )
     await js.reset_consumer(stream, durable)
     while True:
-        await lock.execute("SELECT 1")
+        await lock_holder.execute("SELECT 1")
         msgs, deadline = [], time.monotonic() + settings.ingest_linger.total_seconds()
         while (
             len(msgs) < settings.ingest_batch

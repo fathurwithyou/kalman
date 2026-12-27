@@ -15,3 +15,4 @@ ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 HOME=/tmp
 COPY --from=build /app/.venv .venv
 COPY data/mote_locs.txt data/mote_locs.txt
 USER 10001
+STOPSIGNAL SIGINT

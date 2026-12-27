@@ -1,36 +1,46 @@
 import json
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
 
 import psycopg
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
+from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel
+
+Kind = Literal["alert", "notify"]
+
+
+class Received(BaseModel):
+    kind: Kind
+    received_at: datetime
+    payload: dict
+
 
 app = FastAPI(title="LabSense alert receiver")
 
 
 @app.post("/{kind}")
-def receive(kind: Literal["alert", "notify"], payload: dict) -> dict:
-    """/alert takes the scorer's fault alerts, /notify the pipeline's failures."""
+def receive(kind: Kind, payload: dict) -> dict:
     with psycopg.connect() as conn:
         conn.execute(
-            "INSERT INTO received (kind, payload) VALUES (%s, %s)",
-            (kind, Jsonb(payload)),
+            t"INSERT INTO received (kind, payload) VALUES ({kind}, {Jsonb(payload)})"
         )
     print(json.dumps({"kind": kind, "payload": payload}), flush=True)
     return {"ok": True}
 
 
 @app.get("/received")
-def list_received(kind: Literal["alert", "notify"] | None = None) -> list[dict]:
-    """The latest 10 000 entries, oldest first."""
-    with psycopg.connect() as conn:
-        rows = conn.execute(
-            """SELECT kind, received_at, payload FROM received
-               WHERE %(kind)s::text IS NULL OR kind = %(kind)s
-               ORDER BY id DESC LIMIT 10000""",
-            {"kind": kind},
+def list_received(
+    kind: Kind | None = None,
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 10_000,
+) -> list[Received]:
+    with psycopg.connect() as conn, conn.cursor(row_factory=class_row(Received)) as cur:
+        return cur.execute(
+            t"""SELECT kind, received_at, payload FROM (
+                   SELECT * FROM received
+                   WHERE {kind}::text IS NULL OR kind = {kind}
+                   ORDER BY id DESC LIMIT {limit}
+               ) AS latest
+               ORDER BY id"""
         ).fetchall()
-    return [
-        {"kind": k, "received_at": at.isoformat(), "payload": body}
-        for k, at, body in reversed(rows)
-    ]

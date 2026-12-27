@@ -182,6 +182,7 @@ kind: Deployment
 metadata:
   name: serve
 spec:
+  strategy: {rollingUpdate: {maxUnavailable: 0}}
   selector:
     matchLabels: {app: serve}
   template:
@@ -198,9 +199,12 @@ spec:
             - secretRef: {name: labsense-secrets}
           env:
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
+            - {name: MLFLOW_HTTP_REQUEST_TIMEOUT, value: "10"}
+            - {name: MLFLOW_HTTP_REQUEST_MAX_RETRIES, value: "1"}
           command: [uvicorn, "serving.app:app", --host, 0.0.0.0, --port, "8000"]
           ports:
             - {name: http, containerPort: 8000}
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
@@ -265,6 +269,8 @@ spec:
           env:
             - {name: LABSENSE_REPLICAS, value: "1"}
             - {name: MLFLOW_ALLOW_MODEL_CODE_EXECUTION, value: "true"}
+            - {name: MLFLOW_HTTP_REQUEST_TIMEOUT, value: "10"}
+            - {name: MLFLOW_HTTP_REQUEST_MAX_RETRIES, value: "1"}
           command: [python, -m, scorer]
           ports:
             - {name: metrics, containerPort: 9100}
@@ -303,7 +309,7 @@ spec:
           ports:
             - {name: http, containerPort: 8001}
           readinessProbe:
-            httpGet: {path: /received, port: http}
+            httpGet: {path: "/received?limit=1", port: http}
 ---
 apiVersion: v1
 kind: Service

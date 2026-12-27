@@ -9,6 +9,7 @@ dependencies = [
     "numpy",
     "prefect-client>=3.9.6,<3.10",
     "psycopg[binary]",
+    "pydantic",
     "scipy",
     "training",
 ]

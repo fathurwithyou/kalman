@@ -117,7 +117,7 @@ A later `make deploy` without the variable returns to one replica, so keep lasti
   → Secret, generated from `k8s/secrets.env.example` and never committed.
 - [`config.py`](libs/common/src/common/config.py) lists every `LABSENSE_*` variable and its default.
 - Contract thresholds are not runtime-configurable: they live in [`contract.py`](libs/common/src/common/contract.py)
-  and change through code review.
+  and [`quality.py`](libs/common/src/common/quality.py), and change through code review.
 
 Generated ConfigMap and Secret names carry a content hash, so `make deploy` restarts the pods that use
 a changed value.
@@ -125,14 +125,15 @@ a changed value.
 ## Layout
 
 ```
-libs/common/ alerting, config, contract, features, registry, sharding: shared definitions
+libs/common/ config, contract, features, quality, registry, sharding, store, streaks,
+             tables, watermark: shared definitions
 services/    streamer/ ingest/ pipeline/ training/ scorer/ serving/ webhook/ chaos/:
              one uv workspace package and image each (pyproject.toml, Dockerfile, src/)
 scenarios/   chaos cases C01–C10 (YAML, reloaded without a restart)
 infra/       Terraform: cluster/ (k3d, images) and app/ (applies k8s/)
 k8s/         Kustomize manifests, schema.sql, config.env, monitoring/
 data/        mote_locs.txt and splits/ (built from the raw dataset by scripts/split.py)
-tests/       contract, feature, alerting, sharding and scenario tests
+tests/       contract, feature, streak, sharding, watermark and scenario tests
 ```
 
 Any service may depend on `common`; a service is its own Deployment or Job and imports no
