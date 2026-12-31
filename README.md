@@ -3,24 +3,14 @@
 Detects faulty sensors in the Intel Berkeley Research Lab dataset (54 motes, 28 Feb – 23 Mar 2004)
 by replaying it as a live stream through a local MLOps loop.
 
-```mermaid
-flowchart LR
-    A[streamer] -->|raw| B[(NATS JetStream)]
-    B --> C[validator]
-    C -->|clean and DLQ| D[(NATS JetStream)]
-    C -->|archive| S[(SeaweedFS)]
-    D --> E[loader] --> P[(PostgreSQL)]
-    P <--> F[pipeline: quality, features, drift]
-    F -->|drift| T[training] --> M[(MLflow)]
-    M --> H[scorer] -->|alerts| W[webhook]
-    M --> J[serve: /predict]
-    H <--> P
-    F -.->|failure| W
-```
+![LabSense architecture: the data flow from the streamer to the alerts](docs/architecture.svg)
 
-The `pipeline` flow checks data quality, builds 5-minute features and tests them for drift. When they
-drift, it retrains, and the new model takes the `production` alias only if it passes the canary F1
-rule. Prometheus and Grafana collect the metrics.
+Blue squares are valid messages. Red squares break the data contract and go to the dead-letter queue
+(DLQ). Blue lines carry metrics, and the dashed red arrow reports a failed flow.
+
+The Prefect flow (`pipeline`) checks data quality, builds 5-minute features and tests them for drift.
+When they drift, it retrains, and the new model takes the `production` alias only if it passes the
+canary F1 rule. Prometheus and Grafana collect the metrics.
 
 ## Deliverables
 

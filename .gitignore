@@ -4,6 +4,7 @@ dataset.zip
 
 docs/*
 !docs/adr.md
+!docs/architecture.svg
 !docs/report.pdf
 
 .env
